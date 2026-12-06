@@ -1,0 +1,95 @@
+name: 问题反馈 / Bug report
+description: 翻译不出来、报错、崩溃或显示不对 / Something does not work as expected
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先看一下 README 里的[常见问题](https://github.com/KaiyuanGONG/OverlayTrans#常见问题)，也搜一下有没有人报过同样的问题。截图里如果有 API Key，请先打码。安全漏洞请不要在这里公开提交，按 [SECURITY.md](https://github.com/KaiyuanGONG/OverlayTrans/blob/main/SECURITY.md) 私下报告。
+
+        Please read the [FAQ](https://github.com/KaiyuanGONG/OverlayTrans/blob/main/README.en.md#faq) and search existing issues first. Blur any API key in screenshots. Report security vulnerabilities privately as described in [SECURITY.md](https://github.com/KaiyuanGONG/OverlayTrans/blob/main/SECURITY.md), not here.
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows 版本 / Windows version
+      description: 按 Win + R，输入 winver 后回车就能看到。/ Press Win + R, type winver and press Enter.
+      placeholder: Windows 11 24H2 (26100.xxxx)
+    validations:
+      required: true
+
+  - type: input
+    id: app-version
+    attributes:
+      label: OverlayTrans 版本 / OverlayTrans version
+      description: 在“设置 → 关于”里查看。/ Shown in Settings → About.
+      placeholder: "3.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 翻译模式 / Translation mode
+      options:
+        - 速度模式 / Speed
+        - 质量模式 / Quality
+        - 本地模式 / Local
+        - 不确定 / Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: 服务商 / Provider
+      description: 本地模式请选“本地模型”。/ Choose "Local model" for Local mode.
+      options:
+        - DeepSeek
+        - 通义千问 / Qwen
+        - 智谱 GLM / Zhipu GLM
+        - Gemini
+        - OpenAI
+        - Groq
+        - 自定义（OpenAI 兼容）/ Custom (OpenAI-compatible)
+        - 本地模型 / Local model
+        - 不确定 / Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 按顺序写下你做了什么，在哪个游戏或视频里。/ What you did, step by step, and in which game or video.
+      placeholder: |
+        1. 打开……
+        2. 把采集框拖到……
+        3. 按 F8 后……
+    validations:
+      required: true
+
+  - type: textarea
+    id: result
+    attributes:
+      label: 实际结果和期望结果 / What happened and what you expected
+      description: 有报错的话，请把报错原文贴上来。/ Paste the exact error text if there is one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 截图或录屏 / Screenshot or recording
+      description: 可以直接把图片或视频拖进这里。请先给 API Key 打码。/ Drag images or videos here. Blur any API key first.
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他信息 / Anything else
+      description: 比如游戏的显示模式（无边框、窗口化、全屏）、源语言和目标语言、用的杀毒软件。/ For example the game's display mode (borderless, windowed, fullscreen), source and target languages, antivirus.
+    validations:
+      required: false

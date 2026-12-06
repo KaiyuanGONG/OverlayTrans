@@ -1,0 +1,21 @@
+# Categories for GitHub's automatically generated release notes, matched by pull request label.
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: 新功能 / New features
+      labels:
+        - enhancement
+    - title: 问题修复 / Bug fixes
+      labels:
+        - bug
+    - title: 文档 / Documentation
+      labels:
+        - documentation
+    - title: 依赖更新 / Dependencies
+      labels:
+        - dependencies
+    - title: 其他变更 / Other changes
+      labels:
+        - "*"

@@ -96,13 +96,14 @@ npm.cmd run licenses:gate
 
 ### 复核服务商预设
 
-`src-tauri/src/models/config.rs` 中的默认模型与端点有时效性（上次核对：2026-07-18）。发布候选前按官方页面逐一核对，避免把已停服或即将停服的模型当作默认值；修改预设后同步更新两份 README 的服务商表格：
+`src-tauri/src/models/config.rs` 中的默认模型与端点有时效性（上次核对：2026-07-18）。发布候选前按官方页面逐一核对，避免把已停服或即将停服的模型当作默认值；修改预设后同步更新 `README.md`（中文）和 `README.en.md`（英文）的服务商表格：
 
-- DeepSeek：<https://api-docs.deepseek.com/news/news260424/>、<https://api-docs.deepseek.com/guides/thinking_mode/>
+- DeepSeek：<https://api-docs.deepseek.com/quick_start/pricing>、<https://api-docs.deepseek.com/news/news260424/>、<https://api-docs.deepseek.com/guides/thinking_mode/>
 - Qwen：<https://help.aliyun.com/zh/model-studio/model-depreciation>、<https://help.aliyun.com/zh/model-studio/vision-model>、<https://help.aliyun.com/zh/model-studio/deep-thinking>
+- 智谱：<https://docs.bigmodel.cn/cn/guide/start/model-overview>（确认 `glm-4-flash-250414`、`glm-4.7-flash`、`glm-4.6v-flash` 仍列为免费模型）
 - Gemini：<https://ai.google.dev/gemini-api/docs/openai>、<https://ai.google.dev/gemini-api/docs/deprecations>
 - Groq：<https://console.groq.com/docs/deprecations>
-- OpenAI：<https://developers.openai.com/api/docs/models/gpt-5.4-nano>、<https://developers.openai.com/api/docs/models/gpt-5.4-mini>
+- OpenAI：<https://developers.openai.com/api/docs/models>（核对 `gpt-6-luna`、`gpt-5.4-mini` 仍在售）
 
 ## 4. 生成安装包
 
@@ -128,6 +129,8 @@ src-tauri/target/release/bundle/msi/OverlayTrans_<version>_x64_en-US.msi
 src-tauri/target/release/bundle/nsis/OverlayTrans_<version>_x64-setup.exe
 ```
 
+发布 Release 时附上 `checksums.txt`，写明这两个安装包的 SHA-256（可以用 `Get-FileHash` 计算）。安装包目前没有代码签名，README 的常见问题会让用户拿这个文件核对下载的安装包。
+
 如果 release EXE 已经是当前源码构建的，只想重新生成安装器，可以使用：
 
 ```powershell
@@ -135,6 +138,26 @@ npx.cmd tauri bundle --bundles msi,nsis
 ```
 
 这不能代替发布前最后一次完整 `tauri build`。
+
+### 免费试用（可选）
+
+只有构建时设置了 `OVERLAYTRANS_TRIAL_URL`，安装包里才有“免费试用”这个服务商。没设置时（开源仓库默认构建、Fork 后自己构建）界面上不出现免费试用，程序里也没有网关地址。
+
+```powershell
+$env:OVERLAYTRANS_TRIAL_URL = "https://trial.example.com"
+npm.cmd run tauri build
+```
+
+- 地址必须是 https，不带结尾的 `/`；本机测试可以用 `http://127.0.0.1:端口` 或 `http://localhost:端口`。其他写法会让构建直接失败。
+- 地址编进安装包后可以被找出来，它不是秘密；防滥用靠兑换码和网关的限额。
+- 确认 `src/lib/trialTerms.ts` 中英文《免费试用服务协议》与《隐私说明》不含任何未填写占位符，联系方式与运营方署名（`trial@meetgloss.com`）准确无误。
+- 对着一个运行中的网关检查客户端：按网关 README 在本机启动网关和模拟 DeepSeek，生成一个普通兑换码和一个 `--daily-limit 1` 的兑换码，然后运行
+
+  ```powershell
+  $env:OVERLAYTRANS_TRIAL_URL = "http://127.0.0.1:8787"
+  $env:OVERLAYTRANS_TRIAL_E2E_CODES = "<兑换码>,<每天 1 条的兑换码>"
+  cargo test --manifest-path src-tauri/Cargo.toml gateway_end_to_end -- --ignored
+  ```
 
 ## 5. 安装包 smoke
 

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" lang="zh-CN">
+<title>实测主力模型延迟对比（2026-12-06，EN/JA 游戏台词 3 轮中位数）</title>
+
+<style>
+  svg { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; }
+  .mono { font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace; }
+
+</style>
+<defs>
+  <filter id="card-shadow" x="-6%" y="-6%" width="112%" height="118%">
+    <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.22"/>
+  </filter>
+  <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#22d3ee"/>
+    <stop offset="50%" stop-color="#6366f1"/>
+    <stop offset="100%" stop-color="#a855f7"/>
+  </linearGradient>
+</defs>
+
+<rect width="960" height="340" rx="18" fill="#0a0d14"/>
+<text x="30" y="38" font-size="17" font-weight="800" fill="#f4f6fb">实测主力模型延迟对比（2026-12-06，EN/JA 游戏台词 3 轮中位数）</text>
+<text x="30" y="60" font-size="12" fill="#9aa5be">深色条为首字延迟 TTFT（ms），浅色条为整句完成耗时（ms）；全部支持流式首字先行展示</text>
+
+  <rect x="28" y="84" width="904" height="40" rx="10" fill="#121622" stroke="#2d374e"/>
+  <text x="42" y="102" font-size="12.5" font-weight="700" fill="#f4f6fb" class="mono">deepseek-v4.1-flash</text>
+  <text x="42" y="117" font-size="11" fill="#9aa5be">OpenRouter 文本</text>
+  <rect x="336" y="96" width="414" height="16" rx="8" fill="#181e2c"/>
+  <rect x="336" y="96" width="186" height="16" rx="8" fill="#22d3ee" fill-opacity="0.35"/>
+  <rect x="336" y="96" width="99" height="16" rx="8" fill="#22d3ee"/>
+  <text x="532" y="108" font-size="11.5" font-weight="700" fill="#f4f6fb">287 / 539 ms</text>
+  <text x="916" y="108" font-size="12" font-weight="700" fill="#9aa5be" text-anchor="end">$0.022 / 1k</text>
+
+  <rect x="28" y="132" width="904" height="40" rx="10" fill="#121622" stroke="#2d374e"/>
+  <text x="42" y="150" font-size="12.5" font-weight="700" fill="#f4f6fb" class="mono">gemini-3.5-flash-lite</text>
+  <text x="42" y="165" font-size="11" fill="#9aa5be">官方直连 · 文本 / 视觉</text>
+  <rect x="336" y="144" width="414" height="16" rx="8" fill="#181e2c"/>
+  <rect x="336" y="144" width="166" height="16" rx="8" fill="#6366f1" fill-opacity="0.35"/>
+  <rect x="336" y="144" width="112" height="16" rx="8" fill="#6366f1"/>
+  <text x="512" y="156" font-size="11.5" font-weight="700" fill="#f4f6fb">326 / 482 ms</text>
+  <text x="916" y="156" font-size="12" font-weight="700" fill="#9aa5be" text-anchor="end">$0.036 / 1k</text>
+
+  <rect x="28" y="180" width="904" height="40" rx="10" fill="#121622" stroke="#2d374e"/>
+  <text x="42" y="198" font-size="12.5" font-weight="700" fill="#f4f6fb" class="mono">gpt-5.4-mini</text>
+  <text x="42" y="213" font-size="11" fill="#9aa5be">官方直连 · 文本 / 视觉</text>
+  <rect x="336" y="192" width="414" height="16" rx="8" fill="#181e2c"/>
+  <rect x="336" y="192" width="223" height="16" rx="8" fill="#a855f7" fill-opacity="0.35"/>
+  <rect x="336" y="192" width="154" height="16" rx="8" fill="#a855f7"/>
+  <text x="569" y="204" font-size="11.5" font-weight="700" fill="#f4f6fb">445 / 646 ms</text>
+  <text x="916" y="204" font-size="12" font-weight="700" fill="#9aa5be" text-anchor="end">$0.144 / 1k</text>
+
+  <rect x="28" y="228" width="904" height="40" rx="10" fill="#121622" stroke="#2d374e"/>
+  <text x="42" y="246" font-size="12.5" font-weight="700" fill="#f4f6fb" class="mono">z-ai/glm-4.7-flash</text>
+  <text x="42" y="261" font-size="11" fill="#9aa5be">免费层级 · 文本</text>
+  <rect x="336" y="240" width="414" height="16" rx="8" fill="#181e2c"/>
+  <rect x="336" y="240" width="306" height="16" rx="8" fill="#34d399" fill-opacity="0.35"/>
+  <rect x="336" y="240" width="148" height="16" rx="8" fill="#34d399"/>
+  <text x="652" y="252" font-size="11.5" font-weight="700" fill="#f4f6fb">428 / 887 ms</text>
+  <text x="916" y="252" font-size="12" font-weight="700" fill="#9aa5be" text-anchor="end">免费 ($0)</text>
+
+  <rect x="28" y="276" width="904" height="40" rx="10" fill="#121622" stroke="#2d374e"/>
+  <text x="42" y="294" font-size="12.5" font-weight="700" fill="#f4f6fb" class="mono">qwen/qwen3.6-flash</text>
+  <text x="42" y="309" font-size="11" fill="#9aa5be">Alibaba Int. · 大陆体验</text>
+  <rect x="336" y="288" width="414" height="16" rx="8" fill="#181e2c"/>
+  <rect x="336" y="288" width="336" height="16" rx="8" fill="#f59e0b" fill-opacity="0.35"/>
+  <rect x="336" y="288" width="189" height="16" rx="8" fill="#f59e0b"/>
+  <text x="682" y="300" font-size="11.5" font-weight="700" fill="#f4f6fb">548 / 974 ms</text>
+  <text x="916" y="300" font-size="12" font-weight="700" fill="#9aa5be" text-anchor="end">$0.017 / 1k</text>
+
+
+</svg>

@@ -1,313 +1,189 @@
-<div align="center">
-
-<img src="src-tauri/icons/128x128@2x.png" width="112" alt="OverlayTrans logo" />
-
 # OverlayTrans
 
-**Immersive AI screen translator for Visual Novels and foreign-language video.**
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mark-dark.svg">
+    <img alt="OverlayTrans" src="docs/assets/mark-light.svg" width="84">
+  </picture>
+</p>
 
-Keep a transparent capture box over your game, press one key, and read the translation
-where the subtitles already are — without ever leaving fullscreen.
+<h1 align="center">OverlayTrans</h1>
 
-[![Release](https://img.shields.io/github/v/release/KaiyuanGONG/OverlayTrans?style=flat-square&color=2f81f7)](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/KaiyuanGONG/OverlayTrans/total?style=flat-square&color=2f81f7&v=2)](https://github.com/KaiyuanGONG/OverlayTrans/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square)](#requirements)
-[![License](https://img.shields.io/badge/license-MIT-2f81f7?style=flat-square)](LICENSE)
-[![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24c8db?style=flat-square)](https://tauri.app/)
+<p align="center">
+  给没有中文的游戏、视觉小说和外语视频实时加上中文翻译（支持双向互译）。<br>
+  框住字幕按 <code>F8</code> 或开启自动采样，原句下方或旁边流式浮现译文；支持免费体验、自带 Key 与完全离线本地运行。
+</p>
 
-[**Download**](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) ·
-[Quick Start](#quick-start) ·
-[How It Works](#how-it-works) ·
-[Build from Source](#build-from-source) ·
-[中文说明](README.zh-CN.md)
+<p align="center">
+  <a href="https://github.com/KaiyuanGONG/OverlayTrans/releases/latest">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-download-dark-zh.svg">
+      <img alt="下载 Windows 版" src="docs/assets/cta-download-light-zh.svg" height="36">
+    </picture>
+  </a>
+  <a href="https://try.meetgloss.com/ot/#apply">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-trial-dark-zh.svg">
+      <img alt="免费申请 7 天体验" src="docs/assets/cta-trial-light-zh.svg" height="36">
+    </picture>
+  </a>
+  <a href="#实测延迟与服务商">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-bench-dark-zh.svg">
+      <img alt="实测模型延迟" src="docs/assets/cta-bench-light-zh.svg" height="36">
+    </picture>
+  </a>
+  <a href="README.en.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-lang-dark-zh.svg">
+      <img alt="English" src="docs/assets/cta-lang-light-zh.svg" height="36">
+    </picture>
+  </a>
+</p>
 
-</div>
-
-<!--
-TODO(asset): hero demo GIF.
-Once you have it, uncomment the block below and drop the file at docs/assets/demo.gif
-
-Recommended: 10-15s, <= 5 MB, 10-12 fps, recorded with ScreenToGif.
-Storyboard: drag the capture box over subtitles -> press F8 -> translation streams in word by word.
-
-<div align="center">
-  <img src="docs/assets/demo.gif" width="760" alt="OverlayTrans in action" />
-</div>
--->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark-zh.svg">
+    <img alt="OverlayTrans 实时游戏屏幕翻译演示" src="docs/assets/hero-light-zh.svg" width="900">
+  </picture>
+</p>
 
 ---
 
-## Why OverlayTrans
+## 为什么选择 OverlayTrans
 
-Most screen translators make you alt-tab, paste a screenshot somewhere, or accept a
-machine-translated wall of text that ignores who is speaking. OverlayTrans stays on top of
-your game, remembers the last few lines of dialogue so pronouns and honorifics stay
-consistent, and streams the translation in as it is generated instead of making you wait
-for a finished paragraph.
+- **不改游戏文件、不挂钩子**：直接识别画面文字或截取字幕区域图像，适用于 **Steam 无边框窗口游戏**、经典老作、视觉小说与浏览器外语视频。
+- **开箱 30 秒可用，三种路线随心切**：默认自备 API Key（BYOK）；没有 Key 时可在引导页、设置页或空状态页一键进入 **[7 天免费体验](https://try.meetgloss.com/ot/#apply)**（支持大陆优化 Qwen3.6-Flash 与海外直连 Gemini/OpenAI 双路线）；注重隐私或纯离线则一键下载 **`Qwen3 1.7B / 4B / 8B`** 在本机 `127.0.0.1` 推理。
+- **为推剧情和打游戏优化的悬浮交互**：悬浮工具栏内置一键切换 **Speed ↔ Quality**、**一键复制当前译文**、**鼠标穿透锁定**（防止误拖误点），以及按词动态匹配的 **轻量游戏术语表**（未命中零额外 token）。
+- **低延迟底层链路**：Windows GDI 原生 BGRA 采集直通 WinRT `SoftwareBitmap`、按语言标签缓存 `OcrEngine` 实例、Auto 模式 180 ms 自适应二次确认防抖、以及客户端启动/切服务商异步连接池预热。
 
-It also ships a genuinely offline path. Not "offline-ish" — in Local mode the app never
-reads your remote API configuration at all.
+---
 
-## Features
+## 30 秒上手
 
-- **Three translation modes** — trade latency for quality per title, see [the comparison below](#the-three-modes).
-- **Bring your own provider** — DeepSeek, Qwen, Gemini, Groq, OpenAI, or any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, …).
-- **Context-aware** — the model sees recent dialogue history, so pronouns, names, and tone stay stable across lines.
-- **Streaming output** — text appears token by token; you start reading before the line finishes.
-- **True offline mode** — bundled llama.cpp runtime over loopback, with no remote fallback path.
-- **Transparent overlay** — click-through capture box that floats above fullscreen games.
-- **Bilingual UI** — English and Chinese, with light / dark / system themes.
-- **Source languages** English, Chinese, Japanese → **target languages** Chinese, English, Japanese.
+1. **安装运行**：从 [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) 下载 `OverlayTrans_3.1.0_x64-setup.exe`（NSIS 安装器）或 `OverlayTrans_3.1.0_x64_en-US.msi`（MSI 安装包）并启动。
+2. **三选一配置翻译服务**（首次启动引导 4 步完成）：
+   - **自备 API Key（默认推荐）**：填入自己的 DeepSeek、通义千问、智谱 GLM、Gemini、OpenAI、Groq 或兼容接口 Key；在 **智谱 GLM** 中甚至提供免费文本与视觉模型。
+   - **还没有 API Key？免费申请 7 天体验**：点击应用内显眼的 **「免费申请 7 天体验 ↗」** 按钮（或访问 [try.meetgloss.com/ot/#apply](https://try.meetgloss.com/ot/#apply)），填写邮箱与使用场景即可收到含兑换码的邮件；也可直接将完整邀请链接（`#invite=...`）或短兑换码粘贴进设置页兑换。
+   - **完全离线（本地模式）**：到 **设置 → 翻译引擎** 一键下载 **`Qwen3-1.7B`（约 1.28 GB，极速轻量）**、**`Qwen3-4B`（约 2.5 GB，默认平衡）** 或 **`Qwen3-8B`（约 5.03 GB，更高准确度）**，由内置 `llama.cpp` 仅在 `127.0.0.1` 运行。
+3. **框住字幕开始翻译**：把半透明取景框拖到游戏台词/字幕上方，按 `F8` 单次翻译，或点采集框上的 **手动 → 自动** 实现翻页即译。需要看花体信件、地图标注或竖排日文时，直接在取景框或译文面板标题栏切换 **Quality** 模式。
 
-## Screenshots
+---
 
-<!--
-TODO(asset): replace this section with real screenshots.
+## 一屏三档架构
 
-Capture from an INSTALLED release build (not `npm run tauri dev`), and scrub API keys,
-local paths, and usernames before committing. Full contract: docs/assets/README.md
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/modes-dark-zh.svg">
+    <img alt="OverlayTrans Speed、Quality、Local 三档翻译架构" src="docs/assets/modes-light-zh.svg" width="900">
+  </picture>
+</p>
 
-Suggested set (2-4 images max — more than that and nobody scrolls):
-  docs/assets/capture-overlay.png    the overlay sitting on top of an actual game
-  docs/assets/settings-modes.png     the three-mode selector in Settings
-  docs/assets/local-model.png        Local mode model management
+| 模式 | 触发方式与耗时特点 | 核心适用场景 | 数据流向与回退策略 |
+|---|---|---|---|
+| **Speed（速度 · 默认）** | Windows GDI 原生 BGRA 采集 → 缓存 WinRT OCR（< 15 ms）→ 流式文本模型 | 常规台词、视觉小说对话框、YouTube/Twitch 字幕 | 仅发送识别出的纯文本与上下文，不上传截图 |
+| **Quality（质量 · 视觉）** | 大图智能缩放到最长边 1280 px（JPEG q88）→ 多模态 VLM | 花体英文信件、报纸双栏、竖排日文、复杂描边字体 | 直接识图理解与翻译；单次失败后自动用 Speed 重试一次（试用模式亦支持） |
+| **Local（本地离线）** | WinRT OCR → 本机 `llama-server`（2–8 自适应线程 + Prompt KV 复用） | 离线长剧情、对数据完全不出本机有严格要求 | 仅访问 `127.0.0.1` 回环地址，**绝不回退**任何云端服务商 |
 
-Then uncomment:
+---
+
+## 界面一览
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/capture-overlay.png" alt="Capture overlay on a game" /></td>
-    <td width="50%"><img src="docs/assets/settings-modes.png" alt="Translation mode selection" /></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Overlay above a running game</sub></td>
-    <td align="center"><sub>Choosing a translation mode</sub></td>
+    <td width="50%" align="center">
+      <strong>首次引导 · BYOK / 免费体验 / 本地模型并列</strong><br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ui-onboarding-dark-zh.webp">
+        <img alt="OverlayTrans 首次启动引导界面" src="docs/assets/ui-onboarding-light-zh.webp" width="420">
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>API 设置 · 路线徽标 / 额度进度 / 视觉开关</strong><br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ui-settings-trial-dark-zh.webp">
+        <img alt="OverlayTrans 设置页试用配置界面" src="docs/assets/ui-settings-trial-light-zh.webp" width="420">
+      </picture>
+    </td>
   </tr>
 </table>
--->
 
-> Release screenshots are being prepared. See [`docs/assets/README.md`](docs/assets/README.md)
-> for the naming and review contract.
+<p align="center">
+  <strong>游戏中实时叠加效果：不切屏取景框（Speed/Quality 一键切换）+ 防眩光译文窗（复制 / 穿透锁定 / 看原文）</strong><br><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ui-overlay-dark-zh.webp">
+    <img alt="OverlayTrans 游戏中取景框与悬浮译文面板效果" src="docs/assets/ui-overlay-light-zh.webp" width="880">
+  </picture>
+</p>
 
-## Installation
+---
 
-Grab the latest installer from the [Releases page](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest):
+## 实测延迟与服务商
 
-| File | Notes |
-|------|-------|
-| `OverlayTrans_x.y.z_x64-setup.exe` | NSIS installer — recommended for most users |
-| `OverlayTrans_x.y.z_x64_en-US.msi` | MSI package — for managed / scripted deployment |
+以下数据于 **2026-12-06** 基于真实策略游戏英文台词、日语视觉小说台词及合成手写体/报纸截图（各候选运行 3 轮取中位数）实测生成，并已用于校准内置预设型号：
 
-Both bundle the llama.cpp runtime required by Local mode.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-dark-zh.svg">
+    <img alt="OverlayTrans 主力模型首字延迟与总耗时实测图表" src="docs/assets/benchmark-light-zh.svg" width="900">
+  </picture>
+</p>
 
-Windows SmartScreen will warn about an unrecognized publisher, because the binaries are not
-code-signed (a certificate costs several hundred USD per year for a free project). Choose
-**More info → Run anyway**, or verify the checksum published in the release notes first.
+| 服务商预设 | 大陆直连 | 默认文本型号（Speed） | 视觉型号（Quality） | 2026-12-06 实测延迟（中位数） / 备注 |
+|---|---|---|---|---|
+| **免费试用（7 天体验）** | ✓ 双轨 | `trial-auto` | `trial-auto`（已开启） | 海外 `gemini-3.5-flash-lite`（备 OpenAI/OR）· 大陆阿里百炼 `qwen/qwen3.6-flash` |
+| **DeepSeek** | ✓ | `deepseek-flash` | 需独立配视觉（或用智谱/Qwen） | 官方推荐极速主力（同时保留 `deepseek-v4-pro`） |
+| **Qwen（通义千问）** | ✓ | `qwen3.6-flash` | `qwen3.6-flash` / `qwen3.6-plus` | 阿里云百炼国内/国际端点；OpenRouter Alibaba Int. 实测 Text **548 / 974 ms**（$0.017/千句）、VLM **1299 / 1516 ms** |
+| **Zhipu GLM（智谱）** | ✓ | `glm-4-flash-250414` / `glm-4.7-flash` | `glm-4.6v-flash` | 免费层提供文本与看图模型；OpenRouter 测 `glm-4.7-flash` Text **428 / 887 ms** |
+| **Gemini (Google)** | 需代理 | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` | 直连 Text **326 / 482 ms**、VLM **725 / 770 ms**（~$0.036/千句）；已替代停用的 2.5 新用户端点 |
+| **OpenAI** | 需代理 | `gpt-5.4-mini` | `gpt-5.4-mini` | 直连 Text **445 / 646 ms**、VLM **539 / 795 ms**；亦支持 `gpt-5.4-nano` 与 `gpt-6-luna` |
+| **OpenRouter (via Custom)** | 视网络 | `deepseek/deepseek-v4.1-flash` 等 | `qwen/qwen3.6-flash` 等 | 选 **Custom** 填入 `https://openrouter.ai/api/v1`；`deepseek-v4.1-flash` 实测 Text **287 / 539 ms**（$0.022/千句） |
+| **Groq** | 需代理 | `openai/gpt-oss-20b` | 暂不支持（仅文本） | 高速开源模型预设（含 `openai/gpt-oss-120b`）；看图可独立配置其他视觉服务商 |
+| **Custom（自定义）** | 任意 | 自填兼容 OpenAI `/chat/completions` 接口 | 按勾选支持 | 支持本地 Ollama / LM Studio / 企业代理 / 自建网关 |
 
-### Requirements
+> 说明：智谱 / DeepSeek 直连密钥由用户在应用内自行填写；上表中 OR 实测值通过 OpenRouter 测速路线取得，本地模型（`Qwen3 1.7B / 4B / 8B`）推理速度随本机 CPU 核数与内存带宽变化。
 
-- Windows 10 (1809+) or Windows 11 — OCR uses the Windows Runtime OCR engine
-- The Windows OCR language pack for whichever source language you translate
-  (*Settings → Time & language → Language & region → your language → Language options*)
-- An API key from any supported provider — **or**, for Local mode, about 3 GB of free disk space for the default 4B model (about 6 GB for the 8B model)
-- Local mode requires an AVX2-compatible processor with FMA, F16C, and BMI2; Speed and Quality modes are unaffected
+---
 
-## Quick Start
+## 游戏内高频功能
 
-1. **Launch OverlayTrans.** A five-step onboarding walks you through mode and provider setup.
-2. **Pick a mode** — start with Speed if you are unsure.
-3. **Add your API key** in *Settings → API* — or, for Local mode, download a model and start the runtime in *Settings → Translation*.
-4. **Drag the capture box** over the subtitle or dialogue area of your game.
-5. **Press `F8`** to translate the current frame, or turn on **Auto** for continuous translation.
+- **一键切模式（Speed ↔ Quality）**：取景框与译文面板标题栏均有切换按钮。平时开 Speed 秒出译文，遇到手写信件、新闻剪报、斜体碑文时点一下切到 Quality，看完点回 Speed。
+- **一键复制当前译文**：悬浮窗右上角复制按钮即点即复制到系统剪贴板，方便查生词、记录剧情笔记或发给朋友。
+- **鼠标穿透锁定（防误触）**：锁定后整个译文窗对鼠标完全穿透不挡操作；将鼠标移到顶部控制条即可随时解锁恢复拖拽与调大小。
+- **轻量按游戏术语表（Glossary）**：在 **设置 → 翻译引擎** 可导入 CSV/JSON 词表，也可一键载入内置的 **Suzerain（政局模拟）** 或 **Blue Prince（解谜建筑）** 术语表；翻译时**仅将本句命中的词条动态注入 Prompt**，未命中不增加任何 token 开销。
 
-> The capture box is click-through while you play — it will not steal mouse input from the game.
+---
 
-## How It Works
+## 系统要求、兼容性与隐私
 
-```mermaid
-flowchart LR
-    A["🖥️ Capture box<br/>(screen region)"] --> B{Mode}
+- **支持系统**：Windows 10 (1809+) / Windows 11（64 位）。OCR 基于 Windows 内置 `Windows.Media.Ocr`（若缺源语言 OCR 包，手动与自动模式均会给出直达安装指引），截图采用 Windows GDI。
+- **窗口要求**：游戏需使用 **无边框窗口（Borderless）** 或 **窗口化** 模式；独占全屏会遮挡所有桌面悬浮窗，无字幕纯语音视频不在支持范围内。视觉小说精准钩子抽词需求推荐配合 [LunaTranslator](https://github.com/HIllya51/LunaTranslator)。
+- **处理器要求**：本地模式需要支持 AVX2 的处理器（含 FMA、F16C 与 BMI2 指令集），以保证内置 `llama.cpp` 稳定运行；在线速度/质量模式不受此限制。
+- **隐私承诺**：自备 API Key 仅保存于本机 `%APPDATA%\OverlayTrans\config.json` 且仅发往你选择的服务商；OverlayTrans 客户端无任何埋点、崩溃遥测或广告代码。使用开源免费体验网关时，服务器仅在内存中转发翻译请求，**绝不持久化原文、截图或译文**，仅以加盐哈希 IP 与令牌编号统计每日配额，详情见网关与设置页中的服务协议与隐私说明。
 
-    B -->|Speed| C["WinRT OCR"]
-    C --> D["Text LLM<br/>(streaming)"]
+---
 
-    B -->|Quality| E["Screenshot"]
-    E --> F["VLM<br/>(multimodal, direct)"]
+## 从源码构建
 
-    B -->|Local| G["WinRT OCR"]
-    G --> H["llama.cpp<br/>127.0.0.1 · loopback"]
+需要 Windows 10 (1809+) / Windows 11、[Node.js](https://nodejs.org/) 20.19+（或 22.13+ / 24+）、Rust Stable MSVC 工具链，以及 Visual Studio Build Tools（含 *Desktop development with C++* 与 CMake；首次构建 `llama.cpp` sidecar 需联网且需支持 AVX2 / FMA / F16C / BMI2）。
 
-    D --> I["📋 Overlay panel<br/>(streamed output)"]
-    F --> I
-    H --> I
-
-    style A fill:#1f6feb,stroke:#1f6feb,color:#fff
-    style I fill:#238636,stroke:#238636,color:#fff
-    style H fill:#8957e5,stroke:#8957e5,color:#fff
-```
-
-Every capture run is tagged with a new, monotonically increasing **generation ID**, and switching
-modes or changing any setting that affects meaning (languages, provider, endpoint, model, context
-size) advances it as well. The frontend discards in-flight results from older generations. This is
-what stops a slow response from overwriting a newer line — the classic failure mode of naive
-streaming overlays.
-
-A change detector compares consecutive captures and skips the whole pipeline when the region
-has not meaningfully changed, so Auto mode does not burn tokens re-translating a static frame.
-
-### The three modes
-
-| | **Speed** | **Quality** | **Local** |
-|---|---|---|---|
-| **Pipeline** | OCR → text model | Screenshot → VLM | OCR → llama.cpp |
-| **Latency** | Lowest | Higher | Depends on hardware |
-| **Network** | Provider API | Provider API | None after model download |
-| **Cost** | Cheapest tokens | Image tokens are pricier | Free |
-| **Best for** | Clean, horizontal text | Stylized fonts, vertical Japanese, dense layouts | Privacy, offline play, no API budget |
-
-**Why two different remote pipelines?** OCR is fast and cheap, but Windows OCR degrades badly
-on decorative fonts, vertical Japanese text, and text over busy artwork — exactly what
-Visual Novels are full of. Quality mode skips OCR entirely and hands the raw image to a
-multimodal model, which reads layout and styling directly. You pay for that in latency and
-image tokens, so it is a per-title choice rather than a global default.
-
-**When Quality fails.** If an image request fails at runtime (timeout, provider error), OverlayTrans
-retries that frame once through the Speed pipeline and shows a warning in the translation panel.
-Configuration errors, such as a missing image model or key, are reported instead of falling back.
-
-**What "Local" actually guarantees.** Local mode does not read your remote provider
-configuration, and there is no fallback path back to the network — if the local runtime fails,
-the translation fails loudly instead of quietly shipping your screen to a third party.
-The bundled Local runtime requires an AVX2-compatible processor with FMA, F16C, and BMI2.
-Speed and Quality modes are unaffected by this CPU requirement.
-
-### Architecture
-
-Tauri 2 shell, Rust + Tokio backend, React 18 + TypeScript frontend.
-
-| Layer | Technology |
-|-------|-----------|
-| Shell / packaging | Tauri 2 (MSI + NSIS) |
-| Backend | Rust, Tokio async runtime |
-| OCR | Windows Runtime `Windows.Media.Ocr` — no model download, no bundled engine |
-| Screen capture | Windows GDI |
-| Local inference | llama.cpp sidecar, GGUF models pinned to a fixed revision + SHA |
-| Frontend | React 18, TypeScript, Vite, TailwindCSS, Zustand |
-
-Full module map, event contract, and configuration schema: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-
-## Provider Configuration
-
-| Provider | Text models | VLM (Quality mode) | Notes |
-|----------|------------|--------------------|-------|
-| **DeepSeek** | `deepseek-v4-flash`, `deepseek-v4-pro` | — | Default; best price/performance for text |
-| **Qwen** | `qwen3.6-flash`, `qwen3.6-plus`, `qwen3.7-plus` | same | Mainland China & international endpoints |
-| **Gemini** | `gemini-3.1-flash-lite`, `gemini-3.5-flash` | same | Strong multimodal quality |
-| **Groq** | `openai/gpt-oss-20b`, `qwen/qwen3.6-27b`, `openai/gpt-oss-120b` | — | Very fast inference |
-| **OpenAI** | `gpt-5.4-nano`, `gpt-5.4-mini` | `gpt-5.4-mini` | |
-| **Custom** | Any OpenAI-compatible | Optional | Ollama, LM Studio, vLLM, self-hosted |
-
-Quality mode uses the *Image Translation* settings in *Settings → API*: either follow the text
-provider or configure a separate image provider, model and key.
-
-Local mode runs Qwen3 4B or 8B (Q4_K_M GGUF) on the bundled llama.cpp runtime, or connects to your
-own loopback server. For safety, custom loopback endpoints are restricted to `127.x`,
-`localhost`, and `::1`.
-
-## Build from Source
-
-**Prerequisites** — Windows 10/11, [Node.js](https://nodejs.org/) 20.19+ (or 22.13+ / 24+),
-[Rust](https://www.rust-lang.org/tools/install) stable with the MSVC toolchain, and Visual Studio 2022
-Build Tools with the *Desktop development with C++* workload (MSVC and CMake). Building the llama.cpp
-sidecar also needs network access and an AVX2-capable CPU.
-
-```bash
+```powershell
 git clone https://github.com/KaiyuanGONG/OverlayTrans.git
 cd OverlayTrans
-
 npm ci
-node scripts/prepare-sidecar.mjs   # build the pinned llama.cpp sidecar from source (once)
-
-npm run tauri dev                  # development
-npm run tauri build                # production installers
+node scripts/prepare-sidecar.mjs   # 从固定版本源码编译 llama-server（首次执行一次）
+npm run tauri dev                  # 开发调试；正式打包使用 npm run tauri build
 ```
 
-`src-tauri/binaries/` is git-ignored, so run `prepare-sidecar.mjs` before any `cargo` or `tauri`
-command on a fresh clone. Installers land in `src-tauri/target/release/bundle/`.
-Packaging details and release validation: [`docs/PACKAGING_WINDOWS.md`](docs/PACKAGING_WINDOWS.md).
+更多工程架构、打包门禁与许可说明见：
+- [系统架构与配置说明](docs/ARCHITECTURE.md)
+- [Windows 发布与校验手册](docs/PACKAGING_WINDOWS.md)
+- [贡献指南](CONTRIBUTING.md) · [版本记录](CHANGELOG.md) · [安全报告](SECURITY.md)
 
-### Tests
+---
 
-```bash
-npm run test                                               # frontend and build-script tests (Vitest)
-cargo test --locked --manifest-path src-tauri/Cargo.toml   # Rust
-```
+## 许可、致谢与品牌政策
 
-The full pre-release gate (formatting, Clippy, license reports) is listed in
-[`docs/PACKAGING_WINDOWS.md`](docs/PACKAGING_WINDOWS.md).
-
-## FAQ
-
-**OCR returns nothing / garbage.**
-The Windows OCR language pack for your source language is probably missing — install it under
-*Settings → Time & language → Language & region*. If text is stylized or vertical, switch to
-Quality mode; that is exactly the case it exists for.
-
-**The overlay does not show above my game.**
-Fullscreen-exclusive mode can block overlays. Switch the game to *borderless windowed*.
-
-**Can I use it for anime or streaming video?**
-Yes — anything rendered on screen works, including video players and browsers.
-
-**Does it work on macOS or Linux?**
-No. OCR depends on the Windows Runtime OCR engine, and capture uses Windows GDI. Porting
-would mean replacing both.
-
-**Is my API key sent anywhere?**
-No. It is stored in `%APPDATA%\OverlayTrans\config.json` and used only to call the provider you
-configured. See [Privacy](#privacy).
-
-**Which mode should I pick?**
-Speed for most horizontal text, Quality when OCR struggles, Local when you want no network
-or no API bill.
-
-## Roadmap
-
-- [x] Three translation modes (Speed / Quality / Local)
-- [x] Streaming output with generation-tagged events
-- [x] Japanese source language support
-- [x] Bundled llama.cpp offline runtime
-- [ ] Korean source language
-- [ ] Per-game profiles (capture geometry + mode + provider)
-- [ ] Translation history and export
-- [ ] Custom glossary / term pinning
-
-Ideas and votes are welcome in [Issues](https://github.com/KaiyuanGONG/OverlayTrans/issues).
-
-## Privacy
-
-- **API keys** are stored only in your user profile (`%APPDATA%\OverlayTrans\config.json`). They are never transmitted anywhere except to the provider you configured.
-- **Local mode** downloads the GGUF model you select only when you click *Download Model*. After that, translation runs against the bundled llama.cpp runtime over loopback (`127.0.0.1`); no source text and no screenshots leave your machine.
-- **Speed / Quality modes** send recognized text (or, for Quality, the captured image) to your chosen provider under your own account and their terms. If a Quality request fails at runtime, the one-time Speed retry sends the recognized text to your text provider.
-- **No telemetry.** OverlayTrans has no analytics, no crash reporting, and no developer-operated servers. The maintainers receive nothing.
-
-## Contributing
-
-Bug reports and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
-When filing a bug, please include your Windows version, OverlayTrans version, the translation
-mode, and the provider in use.
-
-## Acknowledgements
-
-OverlayTrans stands on:
-
-- [Tauri](https://tauri.app/) — the desktop shell and packaging toolchain (MIT / Apache-2.0)
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) — local inference runtime (MIT)
-- [Qwen](https://github.com/QwenLM) — the GGUF models offered in Local mode (Apache-2.0)
-- [React](https://react.dev/), [Vite](https://vite.dev/), [TailwindCSS](https://tailwindcss.com/), [Zustand](https://github.com/pmndrs/zustand)
-
-## License
-
-Source code is released under the [MIT License](LICENSE).
-
-The OverlayTrans name, chameleon logo, application icons, and installer branding are not covered by the MIT License. Their use is governed by the [Trademark and Brand Policy](TRADEMARKS.md). Forks and modified distributions must use different branding.
+- **源代码**：采用 [MIT 许可证](LICENSE) 开源。
+- **品牌素材**：OverlayTrans 名称、变色龙图标、应用图形与安装器品牌视觉不受 MIT 授权，使用规则见[商标与品牌政策](TRADEMARKS.md)。第三方依赖完整许可清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)。
+- **核心致谢**：[Tauri](https://tauri.app/) · [llama.cpp](https://github.com/ggml-org/llama.cpp) · [Qwen](https://github.com/QwenLM) · [ModelScope](https://modelscope.cn/) / [Hugging Face](https://huggingface.co/) · [React](https://react.dev/) · [TailwindCSS](https://tailwindcss.com/) · [Zustand](https://github.com/pmndrs/zustand)

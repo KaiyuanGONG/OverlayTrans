@@ -1,12 +1,17 @@
-# README screenshot assets
+# README Visual Assets
 
-This directory is reserved for release screenshots referenced by the English and Chinese README files.
+Visual assets in `docs/assets/` are generated deterministically from the current production bundle (`dist/`) and design tokens by [`scripts/readme-assets.mjs`](../../scripts/readme-assets.mjs):
 
-Before adding a screenshot:
+- `mark-{dark,light}.svg`: Monochrome chameleon mark with GitHub dark/light theme adaptation.
+- `cta-{download,trial,bench,lang}-{dark,light}-{zh,en}.svg`: Bilingual SVG CTA pills.
+- `hero-{dark,light}-{zh,en}.svg`: Animated showcase vector (honoring `prefers-reduced-motion`).
+- `modes-{dark,light}-{zh,en}.svg`: Three-mode pipeline diagram (Speed, Quality, Local).
+- `benchmark-{dark,light}-{zh,en}.svg`: Live benchmark chart generated from `2026-12-06` median measurements.
+- `ui-{onboarding,settings-trial,overlay}-{dark,light}-{zh,en}.webp`: Desensitized Playwright WebP captures rendered directly from the Vite build (`dist/`).
 
-1. Capture the installed release build, not the development server.
-2. Remove API keys, local paths, usernames, game content, and other private data.
-3. Use descriptive lowercase names such as `capture-overlay.png`, `translation-panel.png`, and `settings-modes.png`.
-4. Keep each image reasonably compressed and update both README files in the same commit.
+Regenerate cleanly after frontend or benchmark updates (requires `@napi-rs/canvas`, `playwright` with Chromium installed, and `sharp`, or `OVERLAYTRANS_ASSET_NODE_PATH` pointing to an existing tool directory):
 
-Until reviewed screenshots exist, the READMEs intentionally link only to this contract instead of embedding a missing placeholder image.
+```powershell
+npm run build
+node scripts/readme-assets.mjs
+```

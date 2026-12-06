@@ -42,6 +42,11 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 git diff --check
 ```
 
+The CI workflow (`.github/workflows/ci.yml`) runs the npm and cargo checks above on
+`windows-latest` for every push to `main` and every pull request, together with the frontend
+license report, secret scan and brand asset checks. It compiles against empty sidecar
+placeholders instead of building llama.cpp.
+
 `npm run test` covers the React code and the Node build scripts under `scripts/`.
 Some tests pin documentation contracts (license text, AVX2 requirement, installer version),
 so update the matching test when you intentionally change that wording or value.
@@ -52,6 +57,8 @@ so update the matching test when you intentionally change that wording or value.
 - **TypeScript**: `strict` compiler settings (unused locals/parameters are errors). There is no
   formatter config — follow the surrounding style.
 - **UI text** goes through `src/i18n/index.ts`; the Chinese and English tables must keep identical keys.
+- **READMEs**: `README.md` is the Chinese README that GitHub shows by default and `README.en.md` is
+  the English one. They state the same facts, so update both in the same change.
 - **Local mode** must stay loopback-only and must never fall back to a remote provider.
 - **UI-only preferences** (such as the theme) must not advance the translation generation or clear caches.
 
