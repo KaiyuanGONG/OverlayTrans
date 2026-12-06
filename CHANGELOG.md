@@ -8,6 +8,13 @@ English.
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-06
+
+### Fixed
+
+- 修复在「设置 → 翻译引擎」切换本地模型档位（如从尚未缓存的 8B 切回已缓存的 4B）时，`get_local_status` 与 `start_local_runtime` 在防抖保存落盘前仍读取旧配置导致误显示「未下载」且无法直接启动的竞态问题；补充请求序号校验丢弃切模前发出的迟到响应，并在切换模型后同步刷新下方运行时控制栏状态。
+  Fixed a race condition in Settings → Translation when switching bundled local models before debounced config persistence completes: `get_local_status` and `start_local_runtime` now honor the newly selected model immediately, out-of-order status responses are discarded, and runtime controls refresh when switching models.
+
 ## [3.1.0] - 2026-12-06
 
 ### Added
@@ -71,6 +78,7 @@ First public release.
 - NSIS（`.exe`）和 MSI 安装包，都内置本地模式要用的 llama.cpp 运行时。
   NSIS (`.exe`) and MSI installers, both bundling the llama.cpp runtime used by Local mode.
 
-[Unreleased]: https://github.com/KaiyuanGONG/OverlayTrans/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/KaiyuanGONG/OverlayTrans/compare/v3.1.1...HEAD
+[3.1.1]: https://github.com/KaiyuanGONG/OverlayTrans/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/KaiyuanGONG/OverlayTrans/compare/v3.0.4...v3.1.0
 [3.0.4]: https://github.com/KaiyuanGONG/OverlayTrans/releases/tag/v3.0.4

@@ -24,7 +24,7 @@ body:
     attributes:
       label: OverlayTrans 版本 / OverlayTrans version
       description: 在“设置 → 关于”里查看。/ Shown in Settings → About.
-      placeholder: "3.1.0"
+      placeholder: "3.1.1"
     validations:
       required: true
 

@@ -61,7 +61,7 @@
 
 ## 30-Second Quick Start
 
-1. **Install**: Grab `OverlayTrans_3.1.0_x64-setup.exe` (NSIS installer) or `OverlayTrans_3.1.0_x64_en-US.msi` (MSI installer) from [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest).
+1. **Install**: Grab `OverlayTrans_3.1.1_x64-setup.exe` (NSIS installer) or `OverlayTrans_3.1.1_x64_en-US.msi` (MSI installer) from [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest).
 2. **Pick your translation engine** (guided in 4 steps on first launch):
    - **Bring Your Own Key (Default)**: Use your own key with DeepSeek, Qwen, Zhipu GLM, Gemini, OpenAI, Groq, or any OpenAI-compatible endpoint (Zhipu offers free text & vision tiers).
    - **No key yet? Free 7-day Trial**: Click **Apply for 7-day free trial ↗** inside onboarding, Settings → API, or the empty overlay state (or visit [try.meetgloss.com/ot/#apply](https://try.meetgloss.com/ot/#apply)), or paste an `#invite=` link / short code directly into Settings.

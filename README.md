@@ -61,7 +61,7 @@
 
 ## 30 秒上手
 
-1. **安装运行**：从 [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) 下载 `OverlayTrans_3.1.0_x64-setup.exe`（NSIS 安装器）或 `OverlayTrans_3.1.0_x64_en-US.msi`（MSI 安装包）并启动。
+1. **安装运行**：从 [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) 下载 `OverlayTrans_3.1.1_x64-setup.exe`（NSIS 安装器）或 `OverlayTrans_3.1.1_x64_en-US.msi`（MSI 安装包）并启动。
 2. **三选一配置翻译服务**（首次启动引导 4 步完成）：
    - **自备 API Key（默认推荐）**：填入自己的 DeepSeek、通义千问、智谱 GLM、Gemini、OpenAI、Groq 或兼容接口 Key；在 **智谱 GLM** 中甚至提供免费文本与视觉模型。
    - **还没有 API Key？免费申请 7 天体验**：点击应用内显眼的 **「免费申请 7 天体验 ↗」** 按钮（或访问 [try.meetgloss.com/ot/#apply](https://try.meetgloss.com/ot/#apply)），填写邮箱与使用场景即可收到含兑换码的邮件；也可直接将完整邀请链接（`#invite=...`）或短兑换码粘贴进设置页兑换。
