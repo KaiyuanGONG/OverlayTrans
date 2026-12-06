@@ -277,6 +277,57 @@ describe("Translation tab", () => {
     expect(await screen.findByText("本地翻译")).toBeInTheDocument();
   });
 
+  it("shows cached 4B and Start button while the saved model is still 8B, even after the 8B query resolves", async () => {
+    const missingStatus = {
+      runtime_packaged: true,
+      model_state: "not_downloaded",
+      model_bytes: 0,
+      model_expected_bytes: 5_027_783_488,
+      download_progress: 0,
+      server_state: "stopped",
+      active_model: null,
+      endpoint: null,
+      last_error: null,
+    };
+    let resolve8B!: (status: typeof missingStatus) => void;
+    const pending8B = new Promise<typeof missingStatus>((resolve) => {
+      resolve8B = resolve;
+    });
+    invokeMock.mockImplementation(async (command: string, args?: { model?: string }) => {
+      if (command === "check_ocr_language") return true;
+      if (command !== "get_local_status") return null;
+      if (args?.model === "qwen3_8b") return pending8B;
+      if (args?.model === "qwen3_4b") {
+        return {
+          ...missingStatus,
+          model_state: "ready",
+          model_bytes: 2_497_280_256,
+          model_expected_bytes: 2_497_280_256,
+        };
+      }
+      return missingStatus;
+    });
+
+    const config4B = configWith({ mode: "local" });
+    const config8B: AppConfig = { ...config4B, local: { ...config4B.local, model: "qwen3_8b" } };
+    const props = { onChange: vi.fn(), presets, onOpenApi: vi.fn() };
+    const { rerender } = render(<TranslationTab {...props} config={config8B} />);
+    rerender(<TranslationTab {...props} config={config4B} />);
+    expect(await screen.findByText("已下载 (2.3 GB)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "启动引擎" })).toBeEnabled();
+
+    await act(async () => resolve8B(missingStatus));
+    expect(screen.getByText("已下载 (2.3 GB)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "删除模型" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "启动引擎" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "下载模型" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "启动引擎" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("start_local_runtime", { model: "qwen3_4b" }),
+    );
+  });
+
   it.each([
     ["cn", "cn"],
     ["intl", "intl"],

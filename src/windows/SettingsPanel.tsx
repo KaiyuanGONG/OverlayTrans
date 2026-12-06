@@ -975,7 +975,11 @@ export function TranslationTab({
                   ))}
                 </select>
               </Row>
-              <LocalModelManager model={config.local.model} region={resolveRegion(config.ui?.region)} />
+              <LocalModelManager
+                key={config.local.model}
+                model={config.local.model}
+                region={resolveRegion(config.ui?.region)}
+              />
               <p className="ml-4 mt-2 text-xs text-slate-500 dark:text-slate-400">
                 {t("local_resource_note")}
               </p>
@@ -1013,7 +1017,7 @@ export function TranslationTab({
             </>
           )}
 
-          <LocalRuntimeStatus backend={config.local.backend} />
+          <LocalRuntimeStatus backend={config.local.backend} model={config.local.model} />
         </div>
       )}
     </div>
@@ -1049,11 +1053,13 @@ function LocalModelManager({ model, region }: { model: LocalModel; region: Resol
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const requestSeq = useRef(0);
 
   const refreshStatus = async () => {
+    const seq = ++requestSeq.current;
     try {
-      const s = await invoke<LocalStatus>("get_local_status");
-      setStatus(s);
+      const s = await invoke<LocalStatus>("get_local_status", { model });
+      if (seq === requestSeq.current) setStatus(s);
     } catch (e) {
       console.error("Failed to get local status:", e);
     }
@@ -1072,6 +1078,7 @@ function LocalModelManager({ model, region }: { model: LocalModel; region: Resol
       if (event.payload.done) void refreshStatus();
     });
     return () => {
+      requestSeq.current += 1;
       void unlisten.then((stop) => stop());
     };
   }, [model]);
@@ -1167,7 +1174,7 @@ function LocalModelManager({ model, region }: { model: LocalModel; region: Resol
   );
 }
 
-function LocalRuntimeStatus({ backend }: { backend: LocalBackend }) {
+function LocalRuntimeStatus({ backend, model }: { backend: LocalBackend; model: LocalModel }) {
   const { t } = useLangStore();
   const [status, setStatus] = useState<LocalStatus | null>(null);
   const [testing, setTesting] = useState(false);
@@ -1175,11 +1182,16 @@ function LocalRuntimeStatus({ backend }: { backend: LocalBackend }) {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testIsError, setTestIsError] = useState(false);
   const lastLoggedRuntimeError = useRef<string | null>(null);
+  const requestSeq = useRef(0);
 
   const refreshStatus = async () => {
+    const seq = ++requestSeq.current;
     try {
-      const s = await invoke<LocalStatus>("get_local_status");
-      setStatus(s);
+      const s =
+        backend === "bundled_llama_cpp"
+          ? await invoke<LocalStatus>("get_local_status", { model })
+          : await invoke<LocalStatus>("get_local_status");
+      if (seq === requestSeq.current) setStatus(s);
     } catch (e) {
       console.error("Failed to get local status:", e);
     }
@@ -1188,8 +1200,17 @@ function LocalRuntimeStatus({ backend }: { backend: LocalBackend }) {
   useEffect(() => {
     void refreshStatus();
     const interval = setInterval(refreshStatus, 5000);
-    return () => clearInterval(interval);
-  }, []);
+    const unlisten = listen<LocalModelProgress>("local-model-progress", (event) => {
+      if (event.payload.done && event.payload.model_id === model) {
+        void refreshStatus();
+      }
+    });
+    return () => {
+      requestSeq.current += 1;
+      clearInterval(interval);
+      void unlisten.then((stop) => stop());
+    };
+  }, [backend, model]);
 
   useEffect(() => {
     if (status?.last_error && status.last_error !== lastLoggedRuntimeError.current) {
@@ -1219,7 +1240,10 @@ function LocalRuntimeStatus({ backend }: { backend: LocalBackend }) {
     setTestResult(null);
     setTestIsError(false);
     try {
-      await invoke("start_local_runtime");
+      await invoke(
+        "start_local_runtime",
+        backend === "bundled_llama_cpp" ? { model } : undefined,
+      );
       await refreshStatus();
     } catch (e) {
       console.error("Local runtime start failed:", e);
@@ -1864,7 +1888,7 @@ export function AboutTab({ trialAvailable }: { trialAvailable: boolean }) {
             />
           </div>
           <div>
-            <p className="font-semibold text-slate-900 dark:text-white">OverlayTrans v3.1.0</p>
+            <p className="font-semibold text-slate-900 dark:text-white">OverlayTrans v3.1.1</p>
             <p>{t("about_description")}</p>
           </div>
         </div>

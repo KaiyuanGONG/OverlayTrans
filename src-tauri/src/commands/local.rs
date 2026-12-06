@@ -6,17 +6,30 @@
 
 use tauri::{AppHandle, State};
 
-use crate::models::config::UiRegion;
+use crate::models::config::{LocalBackend, LocalConfig, LocalModel, UiRegion};
 use crate::services::local_runtime::LocalStatus;
 use crate::services::AppState;
 
-/// Get the current local runtime status.
+fn resolve_requested_local_config(
+    mut local: LocalConfig,
+    model: Option<LocalModel>,
+) -> LocalConfig {
+    if let Some(model) = model {
+        // Model selection in Settings can precede debounced persistence of the new config.
+        local.backend = LocalBackend::BundledLlamaCpp;
+        local.model = model;
+    }
+    local
+}
+
+/// Get the runtime status and, when requested, the selected bundled model's cache status.
 #[tauri::command]
 pub async fn get_local_status(
     state: State<'_, AppState>,
     app: AppHandle,
+    model: Option<LocalModel>,
 ) -> Result<LocalStatus, String> {
-    let local = state.config.lock().await.local.clone();
+    let local = resolve_requested_local_config(state.config.lock().await.local.clone(), model);
     let runtime = state.local_runtime.read().await;
     Ok(runtime.status(&local, &app).await)
 }
@@ -108,10 +121,14 @@ pub async fn stop_local_runtime(state: State<'_, AppState>, app: AppHandle) -> R
     Ok(())
 }
 
-/// Start the bundled llama-server with the configured model.
+/// Start the bundled llama-server with the configured or newly selected model.
 #[tauri::command]
-pub async fn start_local_runtime(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
-    let local = state.config.lock().await.local.clone();
+pub async fn start_local_runtime(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    model: Option<LocalModel>,
+) -> Result<(), String> {
+    let local = resolve_requested_local_config(state.config.lock().await.local.clone(), model);
     let runtime = state.local_runtime.read().await;
     runtime.start_bundled(&local, &app).await
 }
@@ -160,5 +177,21 @@ mod tests {
             pick_download_region(Some(UiRegion::Auto), UiRegion::Intl),
             UiRegion::Intl
         );
+    }
+
+    #[test]
+    fn requested_model_overrides_saved_local_config_to_bundled() {
+        let saved = LocalConfig {
+            backend: LocalBackend::CustomLoopback,
+            model: LocalModel::Qwen3_8B,
+            ..Default::default()
+        };
+        let preserved = resolve_requested_local_config(saved.clone(), None);
+        assert_eq!(preserved.backend, LocalBackend::CustomLoopback);
+        assert_eq!(preserved.model, LocalModel::Qwen3_8B);
+
+        let overridden = resolve_requested_local_config(saved, Some(LocalModel::Qwen3_4B));
+        assert_eq!(overridden.backend, LocalBackend::BundledLlamaCpp);
+        assert_eq!(overridden.model, LocalModel::Qwen3_4B);
     }
 }
