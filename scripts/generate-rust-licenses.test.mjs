@@ -57,7 +57,7 @@ function cargoAboutFixture() {
 }
 
 function metadataFixture() {
-  const root = "path+file:///repo/src-tauri#overlay-trans@3.0.4";
+  const root = "path+file:///repo/src-tauri#overlay-trans@3.1.0";
   const runtimeV1 = packageId("same", "1.0.0");
   const runtimeV2 = packageId("same", "2.0.0");
   const derive = packageId("derive", "1.0.0");
@@ -65,7 +65,7 @@ function metadataFixture() {
   const build = packageId("build-helper", "1.0.0");
   const dev = packageId("test-helper", "1.0.0");
   const packages = [
-    { id: root, name: "overlay-trans", version: "3.0.4", source: null, targets: [{ kind: ["bin"] }] },
+    { id: root, name: "overlay-trans", version: "3.1.0", source: null, targets: [{ kind: ["bin"] }] },
     { id: runtimeV1, name: "same", version: "1.0.0", source: REGISTRY, targets: [{ kind: ["lib"] }] },
     { id: runtimeV2, name: "same", version: "2.0.0", source: REGISTRY, targets: [{ kind: ["lib"] }] },
     { id: derive, name: "derive", version: "1.0.0", source: REGISTRY, targets: [{ kind: ["proc-macro"] }] },
@@ -181,7 +181,7 @@ describe("Rust runtime license report", () => {
       packageId("same", "2.0.0"),
     ]);
     expect(graph.filteredMetadata.packages.map((pkg) => pkg.id)).toEqual([
-      "path+file:///repo/src-tauri#overlay-trans@3.0.4",
+      "path+file:///repo/src-tauri#overlay-trans@3.1.0",
       packageId("same", "1.0.0"),
       packageId("same", "2.0.0"),
     ]);
