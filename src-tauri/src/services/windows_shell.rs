@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn versioned_icon_filename() -> String {
     format!("OverlayTrans-{}.ico", env!("CARGO_PKG_VERSION"))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn shortcut_candidates(desktop: &Path, roaming: &Path) -> Vec<PathBuf> {
     let programs = roaming.join("Microsoft/Windows/Start Menu/Programs");
     vec![

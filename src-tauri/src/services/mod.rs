@@ -1,5 +1,7 @@
+pub mod auto_stability;
 pub mod change_detector;
 pub mod cursor_passthrough;
+pub mod glossary;
 pub mod hotkey;
 pub mod local_model;
 pub mod local_process;
@@ -9,6 +11,7 @@ pub mod overlay_metrics;
 pub mod screen_capture;
 pub mod translate_local;
 pub mod translate_online;
+pub mod trial;
 pub mod windows_shell;
 
 use crate::models::config::AppConfig;
@@ -48,8 +51,12 @@ pub struct AppState {
     pub context: Arc<Mutex<Vec<ContextEntry>>>,
     /// Last perceptual hash for change detection
     pub last_phash: Arc<Mutex<Option<img_hash::ImageHash>>>,
-    /// Last OCR source text that produced a translation result
+    /// Whitespace-collapsed OCR text last handed to the translator. Auto mode
+    /// does not translate it (or a near copy of it) again.
     pub last_ocr_text: Arc<Mutex<Option<String>>>,
+    /// Auto mode (Speed/Local): OCR text read on the previous sample that is
+    /// waiting to be read again unchanged before it is translated.
+    pub auto_pending_text: Arc<Mutex<Option<String>>>,
     /// Auto-mode task handle; aborted to stop Auto mode
     pub auto_mode_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Wakes the auto cadence when its interval changes.
@@ -74,6 +81,7 @@ impl AppState {
             context: Arc::new(Mutex::new(Vec::new())),
             last_phash: Arc::new(Mutex::new(None)),
             last_ocr_text: Arc::new(Mutex::new(None)),
+            auto_pending_text: Arc::new(Mutex::new(None)),
             auto_mode_handle: Arc::new(Mutex::new(None)),
             auto_mode_notify: Arc::new(Notify::new()),
             last_screenshot_raw: Arc::new(Mutex::new(None)),
@@ -94,12 +102,16 @@ impl AppState {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    pub fn current_config_revision(&self) -> u64 {
+        self.config_revision.load(Ordering::SeqCst)
+    }
+
     pub fn next_config_revision(&self) -> u64 {
         self.config_revision.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Load config from the standard app data directory.
-    /// Uses load_and_migrate_config for v2→v3 migration.
+    /// Uses load_and_migrate_config for legacy and schema-version migration.
     pub async fn load_config(&self) -> anyhow::Result<()> {
         let path = config_path()?;
         let (cfg, was_migrated) = if path.exists() {
@@ -110,7 +122,8 @@ impl AppState {
             (AppConfig::default(), false)
         };
 
-        *self.config.lock().await = cfg;
+        *self.config.lock().await = cfg.clone();
+        cursor_passthrough::set_translation_passthrough_locked(cfg.display.lock_passthrough);
 
         if was_migrated {
             self.save_config().await?;
@@ -148,12 +161,13 @@ impl AppState {
         self.save_config_snapshot(&cfg).await
     }
 
-    /// Clear all translation state (cache, context, last_ocr, phash).
-    /// Called on semantic config change.
+    /// Clear all translation state (cache, context, last_ocr, pending Auto
+    /// text, phash). Called on semantic config change.
     pub async fn clear_translation_state(&self) {
         translate_online::clear_cache().await;
         self.context.lock().await.clear();
         *self.last_ocr_text.lock().await = None;
+        *self.auto_pending_text.lock().await = None;
         *self.last_phash.lock().await = None;
     }
 }
@@ -213,7 +227,7 @@ mod tests {
         };
         let value = serde_json::to_value(payload).unwrap();
         assert_eq!(value["revision"], 7);
-        assert_eq!(value["config"]["version"], 3);
+        assert_eq!(value["config"]["version"], 4);
     }
 
     #[tokio::test]
@@ -242,17 +256,18 @@ mod tests {
 
         let saved = tokio::fs::read_to_string(path).await.unwrap();
         let parsed: AppConfig = serde_json::from_str(&saved).unwrap();
-        assert_eq!(parsed.version, 3);
+        assert_eq!(parsed.version, 4);
     }
 
     #[tokio::test]
-    async fn clear_translation_state_resets_context_ocr_and_phash() {
+    async fn clear_translation_state_resets_context_ocr_pending_and_phash() {
         let state = AppState::new();
         state.context.lock().await.push(ContextEntry {
             source: "hello".to_string(),
             target: "你好".to_string(),
         });
         *state.last_ocr_text.lock().await = Some("hello".to_string());
+        *state.auto_pending_text.lock().await = Some("hello wor".to_string());
         let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
         {
             let mut phash = state.last_phash.lock().await;
@@ -263,6 +278,7 @@ mod tests {
 
         assert!(state.context.lock().await.is_empty());
         assert!(state.last_ocr_text.lock().await.is_none());
+        assert!(state.auto_pending_text.lock().await.is_none());
         assert!(state.last_phash.lock().await.is_none());
     }
 }

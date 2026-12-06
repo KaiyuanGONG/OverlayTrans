@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::models::config::{ApiConfig, SourceLang};
+use crate::models::config::{ApiConfig, RemoteProviderId, SourceLang};
 use crate::services::{translate_online::OnlineTranslator, AppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,22 @@ pub struct ApiTestResult {
 }
 
 fn validate_explicit_api_config(config: &ApiConfig, kind: ApiTestKind) -> Result<(), String> {
+    if config.provider == RemoteProviderId::Trial {
+        if config
+            .trial
+            .as_ref()
+            .map_or(true, |trial| trial.token.trim().is_empty())
+        {
+            return Err("试用凭证未激活；请先兑换体验码或粘贴邀请链接。".to_string());
+        }
+        if crate::services::trial::base_url_for_config(config).is_none() {
+            return Err("试用网关地址为空。".to_string());
+        }
+        if matches!(kind, ApiTestKind::Vision) && !config.supports_vision() {
+            return Err("当前体验路线暂不支持图像翻译。".to_string());
+        }
+        return Ok(());
+    }
     if config.api_key.trim().is_empty() {
         return Err("API Key 为空；请先在当前页面输入密钥。".to_string());
     }
@@ -110,9 +126,15 @@ pub async fn test_api_text(
     let provider = api.provider.to_string();
     let translator = OnlineTranslator::new();
     let (output, latency_ms) = translator
-        .translate(test_text, &[], &api, &translation.target_lang)
+        .translate(
+            test_text,
+            &[],
+            &api,
+            &translation.source_lang,
+            &translation.target_lang,
+        )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{e:#}"))?;
     Ok(ApiTestResult {
         provider,
         model,
@@ -129,15 +151,21 @@ pub async fn test_api_vlm(
 ) -> Result<ApiTestResult, String> {
     let api = resolve_test_api(&api, ApiTestKind::Vision);
     validate_explicit_api_config(&api, ApiTestKind::Vision)?;
-    let target_lang = state.config.lock().await.translation.target_lang.clone();
+    let translation = state.config.lock().await.translation.clone();
     let model = api.effective_vlm_model();
     let provider = api.provider.to_string();
-    let png = synthetic_vlm_png().map_err(|e| e.to_string())?;
+    let png = synthetic_vlm_png().map_err(|e| format!("{e:#}"))?;
     let translator = OnlineTranslator::new();
     let (output, latency_ms) = translator
-        .translate_vlm_uncached(&png, &[], &api, &target_lang)
+        .translate_vlm_uncached(
+            &png,
+            &[],
+            &api,
+            &translation.source_lang,
+            &translation.target_lang,
+        )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{e:#}"))?;
     Ok(ApiTestResult {
         provider,
         model,

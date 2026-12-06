@@ -29,6 +29,8 @@ pub struct PresetInfo {
     pub default_vlm_model: String,
     pub supports_vision: bool,
     pub qwen_international_base_url: Option<String>,
+    pub mainland_reachable: bool,
+    pub key_url: Option<String>,
 }
 
 fn emit_generation_reset(app: &tauri::AppHandle, generation: crate::services::Generation) {
@@ -41,9 +43,23 @@ fn emit_generation_reset(app: &tauri::AppHandle, generation: crate::services::Ge
     );
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigStateSnapshot {
+    pub revision: u64,
+    pub config: AppConfig,
+}
+
 #[tauri::command]
 pub async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
     Ok(state.config.lock().await.clone())
+}
+
+#[tauri::command]
+pub async fn get_config_state(state: State<'_, AppState>) -> Result<ConfigStateSnapshot, String> {
+    let _update_guard = state.config_update_mutex.lock().await;
+    let config = state.config.lock().await.clone();
+    let revision = state.current_config_revision();
+    Ok(ConfigStateSnapshot { revision, config })
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -69,6 +85,12 @@ fn clear_reused_key_on_provider_change(old: &AppConfig, new: &mut AppConfig) {
     {
         new.api.vision.api_key.clear();
     }
+}
+
+/// The free-trial credential is written only by the trial commands. A config
+/// snapshot from a webview, which may predate a redeem, cannot change it.
+fn keep_trial_credential(old: &AppConfig, new: &mut AppConfig) {
+    new.api.trial = old.api.trial.clone();
 }
 
 fn build_reset_config(current: &AppConfig) -> AppConfig {
@@ -111,6 +133,9 @@ pub async fn clear_api_key(
 fn has_semantic_changes(old: &AppConfig, new: &AppConfig) -> bool {
     let old_vision = old.api.resolved_vision_profile();
     let new_vision = new.api.resolved_vision_profile();
+    let new_translation = new.api.provider != old.api.provider
+        || new.api.effective_base_url() != old.api.effective_base_url()
+        || new.translation.mode != old.translation.mode;
     old.translation.mode != new.translation.mode
         || old.translation.source_lang != new.translation.source_lang
         || old.translation.target_lang != new.translation.target_lang
@@ -121,6 +146,29 @@ fn has_semantic_changes(old: &AppConfig, new: &AppConfig) -> bool {
         || old_vision.semantic_key() != new_vision.semantic_key()
         || old.local != new.local
         || old.translation.context_size != new.translation.context_size
+        || old.translation.glossary_enabled != new.translation.glossary_enabled
+        || old.translation.glossary_entries != new.translation.glossary_entries
+        || {
+            let _ = new_translation;
+            false
+        }
+}
+
+fn validate_expected_revision(
+    current_rev: u64,
+    expected_revision: Option<u64>,
+    current: &AppConfig,
+    incoming: &AppConfig,
+) -> Result<(), String> {
+    let Some(expected) = expected_revision else {
+        return Ok(());
+    };
+    if expected < current_rev && has_semantic_changes(current, incoming) {
+        return Err(format!(
+            "Stale config snapshot rejected (revision {expected} < {current_rev})"
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -128,11 +176,15 @@ pub async fn set_config(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
     mut config: AppConfig,
+    expected_revision: Option<u64>,
 ) -> Result<u64, String> {
     let _update_guard = state.config_update_mutex.lock().await;
     {
+        let current_rev = state.current_config_revision();
         let current = state.config.lock().await;
+        validate_expected_revision(current_rev, expected_revision, &current, &config)?;
         clear_reused_key_on_provider_change(&current, &mut config);
+        keep_trial_credential(&current, &mut config);
     }
 
     // Snapshot old config for comparison (lock released after this block)
@@ -188,6 +240,20 @@ pub async fn set_config(
         emit_generation_reset(&app, generation);
     }
 
+    // Apply click-through lock and dynamic tray language without touching generation.
+    {
+        let locked = state.config.lock().await.display.lock_passthrough;
+        crate::services::cursor_passthrough::set_translation_passthrough_locked(locked);
+        let ui_lang = state.config.lock().await.ui.language.clone();
+        if let Some(lang) = ui_lang {
+            crate::update_tray_language(&app, &lang);
+        }
+        let cfg_now = state.config.lock().await.clone();
+        if cfg_now.translation.mode != TranslationMode::Local {
+            crate::services::translate_online::prewarm_endpoint(&cfg_now.api.effective_base_url());
+        }
+    }
+
     // Trigger mode change
     if new_mode != old_mode {
         match new_mode {
@@ -224,8 +290,11 @@ pub async fn reset_config(
     }
     {
         let mut cfg_lock = state.config.lock().await;
-        *cfg_lock = reset;
+        *cfg_lock = reset.clone();
     }
+    crate::services::cursor_passthrough::set_translation_passthrough_locked(
+        reset.display.lock_passthrough,
+    );
 
     // Reset returns to Speed mode and must not leave a bundled child running.
     {
@@ -304,12 +373,17 @@ pub async fn set_onboarding_completed(
     Ok(())
 }
 
-/// Get all provider presets for the frontend.
+/// Get the provider presets offered in this build for the frontend.
 /// Uses serde wire name for the `id` field (e.g. "deepseek", "openai").
 #[tauri::command]
 pub async fn get_presets() -> Result<Vec<PresetInfo>, String> {
-    Ok(RemoteProviderId::all_presets()
-        .iter()
+    Ok(preset_infos(crate::services::trial::is_available()))
+}
+
+/// The free trial is listed (first) only when the build has a trial gateway.
+fn preset_infos(trial_available: bool) -> Vec<PresetInfo> {
+    RemoteProviderId::listed_presets(trial_available)
+        .into_iter()
         .map(|p| {
             let id = serde_json::to_value(&p.id)
                 .ok()
@@ -325,9 +399,11 @@ pub async fn get_presets() -> Result<Vec<PresetInfo>, String> {
                 default_vlm_model: p.default_vlm_model.to_string(),
                 supports_vision: p.supports_vision,
                 qwen_international_base_url: p.qwen_international_base_url.map(String::from),
+                mainland_reachable: p.mainland_reachable,
+                key_url: p.key_url.map(String::from),
             }
         })
-        .collect())
+        .collect()
 }
 
 #[tauri::command]
@@ -384,18 +460,70 @@ pub async fn set_trigger_mode(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn set_lock_passthrough(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    locked: bool,
+) -> Result<u64, String> {
+    let _update_guard = state.config_update_mutex.lock().await;
+    let mut updated = state.config.lock().await.clone();
+    updated.display.lock_passthrough = locked;
+    state
+        .save_config_snapshot(&updated)
+        .await
+        .map_err(|e| format!("Failed to save config: {e}"))?;
+    *state.config.lock().await = updated.clone();
+    crate::services::cursor_passthrough::set_translation_passthrough_locked(locked);
+    Ok(emit_config_updated(&app, &state, &updated))
+}
+
+#[tauri::command]
+pub async fn set_translation_mode(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    mode: TranslationMode,
+) -> Result<u64, String> {
+    let _update_guard = state.config_update_mutex.lock().await;
+    let mut updated = state.config.lock().await.clone();
+    let old_mode = updated.translation.mode.clone();
+    updated.translation.mode = mode.clone();
+    state
+        .save_config_snapshot(&updated)
+        .await
+        .map_err(|e| format!("Failed to save config: {e}"))?;
+    *state.config.lock().await = updated.clone();
+
+    if old_mode == TranslationMode::Local && mode != TranslationMode::Local {
+        let runtime = state.local_runtime.read().await;
+        runtime.stop(&app).await;
+    }
+    if old_mode != mode {
+        let generation = state.next_generation();
+        state.clear_translation_state().await;
+        emit_generation_reset(&app, generation);
+    }
+    if mode != TranslationMode::Local {
+        crate::services::translate_online::prewarm_endpoint(&updated.api.effective_base_url());
+    }
+    Ok(emit_config_updated(&app, &state, &updated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         apply_capture_region_update, build_reset_config, clear_api_key_in_config,
-        clear_reused_key_on_provider_change, get_presets, has_semantic_changes, KeyScope,
-        WindowRegionUpdate,
+        clear_reused_key_on_provider_change, get_presets, has_semantic_changes,
+        keep_trial_credential, preset_infos, KeyScope, WindowRegionUpdate,
     };
-    use crate::models::config::{AppConfig, LocalModel, RemoteProviderId, VisionProfileMode};
+    use crate::models::config::{
+        AppConfig, LocalModel, RemoteProviderId, TranslationMode, TrialCredential,
+        VisionProfileMode,
+    };
 
     #[tokio::test]
     async fn preset_dto_exposes_canonical_ids_capability_and_qwen_regions() {
-        let presets = get_presets().await.unwrap();
+        let presets = preset_infos(false);
         assert!(presets.iter().all(|preset| !preset.id.contains('_')));
 
         let qwen = presets
@@ -413,6 +541,144 @@ mod tests {
             .find(|preset| preset.id == "deepseek")
             .expect("DeepSeek preset");
         assert!(!deepseek.supports_vision);
+        assert!(deepseek.mainland_reachable);
+        assert_eq!(
+            deepseek.key_url.as_deref(),
+            Some("https://platform.deepseek.com/api_keys")
+        );
+
+        let gemini = presets
+            .iter()
+            .find(|preset| preset.id == "gemini")
+            .expect("Gemini preset");
+        assert!(!gemini.mainland_reachable);
+
+        let zhipu = presets
+            .iter()
+            .find(|preset| preset.id == "zhipu")
+            .expect("Zhipu preset");
+        assert!(zhipu.mainland_reachable);
+        assert!(zhipu.supports_vision);
+        assert_eq!(
+            zhipu.key_url.as_deref(),
+            Some("https://bigmodel.cn/usercenter/proj-mgmt/apikeys")
+        );
+        let ids: Vec<_> = presets.iter().map(|preset| preset.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["deepseek", "qwen", "zhipu", "gemini", "groq", "openai"]
+        );
+    }
+
+    #[tokio::test]
+    async fn presets_hide_the_trial_unless_the_build_has_a_gateway() {
+        assert!(preset_infos(false)
+            .iter()
+            .all(|preset| preset.id != "trial"));
+
+        let listed = get_presets().await.unwrap();
+        assert_eq!(
+            listed.iter().any(|preset| preset.id == "trial"),
+            crate::services::trial::is_available()
+        );
+        if !crate::services::trial::is_available() {
+            assert_eq!(listed.len(), preset_infos(false).len());
+        }
+    }
+
+    #[test]
+    fn trial_preset_comes_first_with_dual_track_vision_support() {
+        let presets = preset_infos(true);
+        let trial = &presets[0];
+        assert_eq!(trial.id, "trial");
+        assert_eq!(trial.label, "免费试用（7 天体验）");
+        assert!(trial.mainland_reachable);
+        assert!(trial.supports_vision);
+        assert_eq!(trial.vlm_models, vec!["trial-auto".to_string()]);
+        assert!(trial.key_url.is_none());
+        // The gateway address stays in Rust.
+        assert!(trial.base_url.is_empty());
+        assert_eq!(trial.default_text_model, "trial-auto");
+        assert_eq!(presets.len(), preset_infos(false).len() + 1);
+    }
+
+    #[test]
+    fn webview_snapshots_cannot_change_the_trial_credential() {
+        let credential = TrialCredential {
+            token: "otk_test_000000000000000000000000000".to_string(),
+            token_id: "t_9b130ddfe9".to_string(),
+            total_limit: None,
+            expires_at: None,
+            route: None,
+            supports_vision: None,
+        };
+        let mut current = AppConfig::default();
+        current.api.trial = Some(credential.clone());
+
+        // A snapshot taken before the redeem would otherwise drop the token.
+        let mut stale = AppConfig::default();
+        stale.api.provider = RemoteProviderId::Trial;
+        keep_trial_credential(&current, &mut stale);
+        assert_eq!(stale.api.trial, Some(credential));
+        assert_eq!(stale.api.provider, RemoteProviderId::Trial);
+
+        let mut forged = current.clone();
+        forged.api.trial = Some(TrialCredential {
+            token: "otk_test_forged000000000000000000000".to_string(),
+            token_id: "t_forged".to_string(),
+            total_limit: None,
+            expires_at: None,
+            route: None,
+            supports_vision: None,
+        });
+        keep_trial_credential(&current, &mut forged);
+        assert_eq!(forged.api.trial, current.api.trial);
+    }
+
+    #[test]
+    fn switching_away_from_the_trial_keeps_its_credential() {
+        let mut old = AppConfig::default();
+        old.api.provider = RemoteProviderId::Trial;
+        old.api.trial = Some(TrialCredential {
+            token: "otk_test_000000000000000000000000000".to_string(),
+            token_id: "t_9b130ddfe9".to_string(),
+            total_limit: None,
+            expires_at: None,
+            route: None,
+            supports_vision: None,
+        });
+        let mut next = old.clone();
+        next.api.provider = RemoteProviderId::Zhipu;
+        clear_reused_key_on_provider_change(&old, &mut next);
+        keep_trial_credential(&old, &mut next);
+        assert_eq!(next.api.trial, old.api.trial);
+        assert!(has_semantic_changes(&old, &next));
+    }
+
+    #[tokio::test]
+    async fn preset_dto_field_names_match_the_typescript_mirror() {
+        let presets = preset_infos(false);
+        let json = serde_json::to_value(&presets[0]).unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "base_url",
+                "default_text_model",
+                "default_vlm_model",
+                "id",
+                "key_url",
+                "label",
+                "mainland_reachable",
+                "qwen_international_base_url",
+                "supports_vision",
+                "text_models",
+                "vlm_models",
+            ]
+        );
+        assert!(json["mainland_reachable"].is_boolean());
+        assert!(json["key_url"].is_string());
     }
 
     #[test]
@@ -444,6 +710,25 @@ mod tests {
             !has_semantic_changes(&old, &new_cfg),
             "Theme change must not be semantic"
         );
+    }
+
+    #[test]
+    fn region_change_does_not_trigger_semantic_change() {
+        // Region is a UI preference; changing it must NOT advance the
+        // generation or clear caches.
+        use crate::models::config::UiRegion;
+
+        let mut old = AppConfig::default();
+        let mut new_cfg = AppConfig::default();
+        old.ui.region = UiRegion::Auto;
+        new_cfg.ui.region = UiRegion::Cn;
+        assert!(
+            !has_semantic_changes(&old, &new_cfg),
+            "Region change must not be semantic"
+        );
+
+        new_cfg.ui.region = UiRegion::Intl;
+        assert!(!has_semantic_changes(&old, &new_cfg));
     }
 
     #[test]
@@ -564,5 +849,27 @@ mod tests {
             );
             assert_eq!(reset.api.vision, current.api.vision);
         }
+    }
+
+    #[test]
+    fn stale_snapshot_cannot_overwrite_local_mode() {
+        let mut active_local = AppConfig::default();
+        active_local.translation.mode = TranslationMode::Local;
+
+        let mut stale_overlay = AppConfig::default();
+        stale_overlay.translation.mode = TranslationMode::Speed;
+        stale_overlay.display.lock_passthrough = true;
+
+        assert!(
+            super::validate_expected_revision(2, Some(1), &active_local, &stale_overlay).is_err()
+        );
+        assert!(
+            super::validate_expected_revision(2, Some(2), &active_local, &stale_overlay).is_ok()
+        );
+
+        // Non-semantic updates against a stale snapshot are allowed.
+        let mut same_mode = active_local.clone();
+        same_mode.display.lock_passthrough = true;
+        assert!(super::validate_expected_revision(2, Some(1), &active_local, &same_mode).is_ok());
     }
 }

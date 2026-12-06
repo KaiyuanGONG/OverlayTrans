@@ -30,6 +30,18 @@ pub fn normalize_ocr_spacing(text: &str) -> String {
     result
 }
 
+/// Normalize OCR text line by line: spacing inside each line is cleaned with
+/// [`normalize_ocr_spacing`], empty lines are dropped and the remaining lines
+/// are joined with `\n`. Line breaks carry meaning for subtitles (one line
+/// per speaker or sentence), so they are kept for the translator.
+pub fn normalize_ocr_lines(text: &str) -> String {
+    text.lines()
+        .map(normalize_ocr_spacing)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn is_cjk(ch: char) -> bool {
     matches!(ch,
         '\u{4E00}'..='\u{9FFF}'   | // CJK Unified Ideographs
@@ -44,7 +56,23 @@ fn is_cjk(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_ocr_spacing;
+    use super::{normalize_ocr_lines, normalize_ocr_spacing};
+
+    #[test]
+    fn line_normalization_keeps_line_breaks() {
+        assert_eq!(
+            normalize_ocr_lines("  Alice:  Hi   there \r\n\n 你 好 ， 世 界 \n"),
+            "Alice: Hi there\n你好，世界"
+        );
+    }
+
+    #[test]
+    fn line_normalization_is_idempotent_and_drops_blank_text() {
+        let once = normalize_ocr_lines("こ ん に ち は\n\n  \nworld  2");
+        assert_eq!(once, "こんにちは\nworld 2");
+        assert_eq!(normalize_ocr_lines(&once), once);
+        assert_eq!(normalize_ocr_lines(" \n \t\n"), "");
+    }
 
     #[test]
     fn removes_chinese_inter_word_spaces() {

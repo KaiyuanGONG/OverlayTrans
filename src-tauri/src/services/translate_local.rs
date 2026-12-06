@@ -90,6 +90,7 @@ impl LocalTranslator {
             // ALL_PROXY, which would send source text to a proxy server.
             client: reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(120))
                 .build()
                 .expect("Failed to build local HTTP client"),
@@ -127,6 +128,7 @@ impl LocalTranslator {
             LocalBackend::BundledLlamaCpp => {
                 // Uses the GGUF manifest model name
                 let model_id = match local.model {
+                    crate::models::config::LocalModel::Qwen3_1_7B => "qwen3_1_7b",
                     crate::models::config::LocalModel::Qwen3_4B => "qwen3_4b",
                     crate::models::config::LocalModel::Qwen3_8B => "qwen3_8b",
                     crate::models::config::LocalModel::Custom => {
@@ -151,8 +153,8 @@ impl LocalTranslator {
     }
 
     /// Build the system prompt for local translation.
-    fn make_system_prompt(target_lang: &TargetLang) -> String {
-        format!(
+    fn make_system_prompt(target_lang: &TargetLang, glossary_appendix: Option<&str>) -> String {
+        let mut prompt = format!(
             "You are a game/video subtitle translator. \
             Translate each user message into natural {tgt}. \
             Output ONLY the {tgt} translation — no explanations, no notes, no alternatives. \
@@ -160,7 +162,12 @@ impl LocalTranslator {
             Use the conversation history to keep names, terms and pronouns consistent. \
             If input is garbled or untranslatable, return it unchanged.",
             tgt = target_lang.display_name()
-        )
+        );
+        if let Some(glossary) = glossary_appendix {
+            prompt.push('\n');
+            prompt.push_str(glossary);
+        }
+        prompt
     }
 
     /// Build chat messages with anti-prompt-injection and context.
@@ -168,10 +175,11 @@ impl LocalTranslator {
         text: &str,
         context: &[ContextEntry],
         target_lang: &TargetLang,
+        glossary_appendix: Option<&str>,
     ) -> Vec<ChatMessage> {
         let mut messages = vec![ChatMessage {
             role: "system".to_string(),
-            content: ChatContent::Text(Self::make_system_prompt(target_lang)),
+            content: ChatContent::Text(Self::make_system_prompt(target_lang, glossary_appendix)),
         }];
 
         for entry in context {
@@ -194,6 +202,7 @@ impl LocalTranslator {
     }
 
     /// Streaming local translation with SSE.
+    #[cfg(test)]
     pub async fn translate_stream<F, G>(
         &self,
         text: &str,
@@ -207,15 +216,54 @@ impl LocalTranslator {
         F: FnMut(&str),
         G: Fn() -> bool,
     {
-        let start = Instant::now();
-        let messages = Self::build_messages(text, context, target_lang);
+        self.translate_stream_with_options(
+            text,
+            context,
+            endpoint,
+            model,
+            target_lang,
+            None,
+            true,
+            observer,
+        )
+        .await
+    }
 
-        let body = serde_json::json!({
+    /// Streaming local translation with prompt KV-cache reuse, bounded sampling,
+    /// and optional per-line glossary hints.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn translate_stream_with_options<F, G>(
+        &self,
+        text: &str,
+        context: &[ContextEntry],
+        endpoint: &str,
+        model: &str,
+        target_lang: &TargetLang,
+        glossary_appendix: Option<&str>,
+        bundled_kv_cache: bool,
+        observer: &mut StreamObserver<F, G>,
+    ) -> Result<(String, u64)>
+    where
+        F: FnMut(&str),
+        G: Fn() -> bool,
+    {
+        let start = Instant::now();
+        let messages = Self::build_messages(text, context, target_lang, glossary_appendix);
+
+        let mut body = serde_json::json!({
             "model": model,
             "messages": messages,
             "stream": true,
+            "cache_prompt": true,
+            "max_tokens": 256,
+            "temperature": 0.2,
+            "top_p": 0.85,
+            "presence_penalty": 1.2,
             "chat_template_kwargs": { "enable_thinking": false }
         });
+        if bundled_kv_cache {
+            body["id_slot"] = serde_json::json!(0);
+        }
 
         let url = build_chat_url(endpoint).map_err(|e| anyhow::anyhow!(e))?;
         let response = self
@@ -459,6 +507,7 @@ mod tests {
             model: crate::models::config::LocalModel::Qwen3_4B,
             custom_base_url: None,
             custom_model: None,
+            threads: None,
         };
         assert_eq!(
             LocalTranslator::effective_model(&local).unwrap(),
@@ -473,6 +522,7 @@ mod tests {
             model: crate::models::config::LocalModel::Qwen3_4B,
             custom_base_url: Some("http://localhost:8080/v1".to_string()),
             custom_model: Some("my-llama-model".to_string()),
+            threads: None,
         };
         assert_eq!(
             LocalTranslator::effective_model(&local).unwrap(),
@@ -487,6 +537,7 @@ mod tests {
             model: crate::models::config::LocalModel::Qwen3_4B,
             custom_base_url: Some("http://localhost:8080/v1".to_string()),
             custom_model: Some("model".to_string()),
+            threads: None,
         };
         assert!(LocalTranslator::effective_endpoint(&local).is_ok());
     }
@@ -498,6 +549,7 @@ mod tests {
             model: crate::models::config::LocalModel::Qwen3_4B,
             custom_base_url: Some("https://api.deepseek.com".to_string()),
             custom_model: Some("model".to_string()),
+            threads: None,
         };
         assert!(LocalTranslator::effective_endpoint(&local).is_err());
     }
@@ -517,6 +569,7 @@ mod tests {
             model: crate::models::config::LocalModel::Qwen3_4B,
             custom_base_url: Some(local_endpoint.clone()),
             custom_model: Some("local-test-model".to_string()),
+            threads: None,
         };
 
         let endpoint = LocalTranslator::effective_endpoint(&cfg.local).unwrap();
@@ -550,5 +603,47 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn local_translator_rejects_http_redirect() {
+        let redirect_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = redirect_target.local_addr().unwrap();
+
+        let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_addr = local.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = local.accept().await.unwrap();
+            let mut buf = [0_u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let endpoint = format!("http://{local_addr}/v1");
+        let err = LocalTranslator::new()
+            .translate_stream(
+                "hello",
+                &[],
+                &endpoint,
+                "local-test-model",
+                &TargetLang::Zh,
+                &mut StreamObserver {
+                    on_chunk: |_chunk: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await
+            .expect_err("redirect response must fail without following");
+        assert!(err.to_string().contains("307"), "{err}");
+        server.await.unwrap();
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            redirect_target.accept()
+        )
+        .await
+        .is_err());
     }
 }

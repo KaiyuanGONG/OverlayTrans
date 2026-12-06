@@ -17,7 +17,7 @@ use tauri::{Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::Mutex;
 
-use crate::models::config::{LocalBackend, LocalConfig, LocalModel};
+use crate::models::config::{LocalBackend, LocalConfig, LocalModel, UiRegion};
 use crate::services::local_model;
 use crate::services::local_process::{self, LocalProcessManager, ServerState};
 use crate::services::translate_local;
@@ -95,7 +95,8 @@ pub struct LocalRuntime {
 
 const MAX_STARTUP_DIAGNOSTICS: usize = 16;
 const MAX_DIAGNOSTIC_CHARS: usize = 400;
-const MAX_LOCAL_WORKER_THREADS: usize = 4;
+const MAX_LOCAL_WORKER_THREADS: usize = 8;
+const MAX_CONFIGURED_THREADS: usize = 16;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const REQUIRED_RUNTIME_COMPANIONS: &[&str] = &["llama-server-LICENSE.txt"];
@@ -177,6 +178,7 @@ impl LocalRuntime {
         model_path: Option<&Path>,
     ) -> LocalStatus {
         let model_id = match local.model {
+            LocalModel::Qwen3_1_7B => "qwen3_1_7b",
             LocalModel::Qwen3_4B => "qwen3_4b",
             LocalModel::Qwen3_8B => "qwen3_8b",
             LocalModel::Custom => "custom",
@@ -239,9 +241,12 @@ impl LocalRuntime {
     }
 
     /// Download a GGUF model with progress and cancellation support.
+    /// `region` decides which mirror is tried first; the other one is the
+    /// fallback.
     pub async fn download_model(
         &self,
         model_id: &str,
+        region: UiRegion,
         app: &tauri::AppHandle,
     ) -> Result<(), String> {
         let _guard = self.download_lock.lock().await;
@@ -256,7 +261,7 @@ impl LocalRuntime {
         let model_id_owned = model_id.to_string();
         let cancel = self.cancel_flag.clone();
         let app_clone = app.clone();
-        let url = manifest.download_url();
+        let urls = manifest.download_urls(region);
         let expected_sha = manifest.sha256.to_string();
         let expected_bytes = manifest.bytes;
 
@@ -286,8 +291,9 @@ impl LocalRuntime {
 
         let result =
             crate::utils::download::download_file(crate::utils::download::DownloadOptions {
-                url: &url,
+                urls: &urls,
                 dest: &dest,
+                expected_bytes: Some(expected_bytes),
                 expected_sha256: Some(&expected_sha),
                 cancel_flag: Some(cancel),
                 on_progress: Some(Box::new(move |downloaded, total| {
@@ -402,6 +408,7 @@ impl LocalRuntime {
         self.process.stop().await;
 
         let model_id = match local.model {
+            LocalModel::Qwen3_1_7B => "qwen3_1_7b",
             LocalModel::Qwen3_4B => "qwen3_4b",
             LocalModel::Qwen3_8B => "qwen3_8b",
             LocalModel::Custom => {
@@ -442,7 +449,7 @@ impl LocalRuntime {
         );
 
         // Start the process
-        let worker_threads = local_worker_threads();
+        let worker_threads = local_worker_threads(local.threads);
         let mut cmd = tokio::process::Command::new(&sidecar_path);
         cmd.arg("--model")
             .arg(&model_path)
@@ -452,6 +459,10 @@ impl LocalRuntime {
             .arg(port.to_string())
             .arg("--ctx-size")
             .arg("2048")
+            .arg("--parallel")
+            .arg("1")
+            .arg("--cache-ram")
+            .arg("256")
             .arg("--threads")
             .arg(worker_threads.to_string())
             .arg("--threads-batch")
@@ -589,10 +600,17 @@ impl LocalRuntime {
 }
 
 fn worker_threads_for(available_parallelism: usize) -> usize {
-    (available_parallelism / 2).clamp(1, MAX_LOCAL_WORKER_THREADS)
+    if available_parallelism <= 1 {
+        1
+    } else {
+        (available_parallelism / 2).clamp(2, MAX_LOCAL_WORKER_THREADS)
+    }
 }
 
-fn local_worker_threads() -> usize {
+fn local_worker_threads(configured: Option<u32>) -> usize {
+    if let Some(n) = configured.filter(|n| *n > 0) {
+        return (n as usize).clamp(1, MAX_CONFIGURED_THREADS);
+    }
     std::thread::available_parallelism()
         .map(usize::from)
         .map(worker_threads_for)
@@ -772,11 +790,15 @@ mod tests {
     }
 
     #[test]
-    fn local_worker_threads_are_background_friendly() {
+    fn local_worker_threads_are_adaptive_up_to_eight() {
         assert_eq!(worker_threads_for(1), 1);
+        assert_eq!(worker_threads_for(2), 2);
         assert_eq!(worker_threads_for(4), 2);
         assert_eq!(worker_threads_for(8), 4);
-        assert_eq!(worker_threads_for(32), 4);
+        assert_eq!(worker_threads_for(16), 8);
+        assert_eq!(worker_threads_for(32), 8);
+        assert_eq!(local_worker_threads(Some(6)), 6);
+        assert_eq!(local_worker_threads(Some(99)), 16);
     }
 
     #[test]

@@ -40,6 +40,16 @@ pub struct TranslationResult {
     pub provider_label: String,
     pub latency_ms: u64,
     pub generation: Generation,
+    /// Translated by the free trial; the panel labels it as AI translation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trial: bool,
+    /// The stream stopped early and `target` holds the part that arrived.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub incomplete: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Context history entry for LLM-based translation

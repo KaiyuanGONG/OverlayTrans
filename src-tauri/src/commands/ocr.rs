@@ -18,24 +18,14 @@ pub async fn test_ocr_engine(app: AppHandle, state: State<'_, AppState>) -> Resu
     use crate::services::screen_capture;
     let region = super::capture::compute_ocr_region(&app, &cfg.capture_region)?;
 
-    let img = screen_capture::capture_region(region)
+    let frame = screen_capture::capture_region_bgra(region)
         .await
         .map_err(|e| format!("Capture failed: {e}"))?;
 
-    let lang_tag = cfg
-        .translation
-        .source_lang
-        .validate_for_ocr()
-        .map_err(|e| format!("Invalid source language: {e}"))?;
+    let lang_tag = super::capture::resolve_ocr_winrt_tag(&cfg.translation.source_lang)
+        .map_err(|e| format!("{e}"))?;
 
-    if !ocr_winrt::is_available_for(lang_tag) {
-        return Err(format!(
-            "Windows Native OCR is not available for language '{lang_tag}'. \
-             Please install the corresponding Windows language pack."
-        ));
-    }
-
-    let result = ocr_winrt::recognize(&img, lang_tag)
+    let result = ocr_winrt::recognize_bgra(frame.bgra, frame.width, frame.height, lang_tag)
         .await
         .map_err(|e| format!("WinRT OCR error: {e}"))?;
 

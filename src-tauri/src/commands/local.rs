@@ -6,6 +6,7 @@
 
 use tauri::{AppHandle, State};
 
+use crate::models::config::UiRegion;
 use crate::services::local_runtime::LocalStatus;
 use crate::services::AppState;
 
@@ -20,15 +21,21 @@ pub async fn get_local_status(
     Ok(runtime.status(&local, &app).await)
 }
 
-/// Download a GGUF model by model ID (qwen3_4b or qwen3_8b).
+/// Download a GGUF model by model ID (qwen3_4b or qwen3_8b). The region
+/// decides whether ModelScope or Hugging Face is tried first. The frontend
+/// passes the region it resolved from the time zone, so "auto" behaves the
+/// same here as in the provider list; without it the saved setting is used.
 #[tauri::command]
 pub async fn download_local_model(
     state: State<'_, AppState>,
     app: AppHandle,
     model_id: String,
+    region: Option<UiRegion>,
 ) -> Result<(), String> {
+    let saved = state.config.lock().await.ui.region;
+    let region = pick_download_region(region, saved);
     let runtime = state.local_runtime.read().await;
-    runtime.download_model(&model_id, &app).await
+    runtime.download_model(&model_id, region, &app).await
 }
 
 /// Cancel an in-progress model download.
@@ -109,6 +116,15 @@ pub async fn start_local_runtime(state: State<'_, AppState>, app: AppHandle) -> 
     runtime.start_bundled(&local, &app).await
 }
 
+/// A resolved region from the caller wins over the saved preference; an
+/// unresolved "auto" from the caller falls back to the saved value.
+fn pick_download_region(requested: Option<UiRegion>, saved: UiRegion) -> UiRegion {
+    match requested {
+        Some(UiRegion::Auto) | None => saved,
+        Some(region) => region,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +138,27 @@ mod tests {
         assert_eq!(
             health_base_url("http://localhost:9000/v1beta").unwrap(),
             "http://localhost:9000"
+        );
+    }
+
+    #[test]
+    fn resolved_region_from_the_ui_wins() {
+        assert_eq!(
+            pick_download_region(Some(UiRegion::Cn), UiRegion::Auto),
+            UiRegion::Cn
+        );
+        assert_eq!(
+            pick_download_region(Some(UiRegion::Intl), UiRegion::Cn),
+            UiRegion::Intl
+        );
+    }
+
+    #[test]
+    fn missing_or_auto_region_uses_the_saved_setting() {
+        assert_eq!(pick_download_region(None, UiRegion::Cn), UiRegion::Cn);
+        assert_eq!(
+            pick_download_region(Some(UiRegion::Auto), UiRegion::Intl),
+            UiRegion::Intl
         );
     }
 }

@@ -10,7 +10,7 @@ pub struct BoundingBox {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OcrResult {
-    /// Concatenated recognized text (all lines joined by space)
+    /// Recognized text, one OCR line per `\n`-separated line
     pub text: String,
     /// Per-line confidence scores (0.0 - 1.0)
     pub confidences: Vec<f32>,

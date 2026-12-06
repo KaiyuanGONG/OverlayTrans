@@ -4,6 +4,8 @@
 /// physical desktop pixels: the capture command converts window geometry
 /// (and the measured overlay insets) before calling the capture service.
 #[derive(Debug, Clone, Copy)]
+// Only the Windows GDI capture reads the fields.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct LogicalRect {
     pub x: i32,
     pub y: i32,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 // Canonical runtime schema — NO legacy fields
 // ══════════════════════════════════════════════════════════════════════════════
 
-// ── RemoteProviderId — deepseek/qwen/gemini/groq/openai/custom ────────────
+// ── RemoteProviderId — deepseek/qwen/zhipu/gemini/groq/openai/custom/trial ─
 // "local" is NOT a remote provider; it belongs to LocalConfig.
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -15,6 +15,8 @@ pub enum RemoteProviderId {
     DeepSeek,
     #[serde(rename = "qwen")]
     Qwen,
+    #[serde(rename = "zhipu")]
+    Zhipu,
     #[serde(rename = "gemini")]
     Gemini,
     #[serde(rename = "groq")]
@@ -23,6 +25,10 @@ pub enum RemoteProviderId {
     OpenAI,
     #[serde(rename = "custom")]
     Custom,
+    /// Free trial through the OverlayTrans gateway. Offered only by builds
+    /// that set OVERLAYTRANS_TRIAL_URL (see services/trial.rs).
+    #[serde(rename = "trial")]
+    Trial,
 }
 
 // Keep `ProviderId` as an alias for backward compat in code that still uses it.
@@ -33,13 +39,46 @@ impl std::fmt::Display for RemoteProviderId {
         match self {
             Self::DeepSeek => write!(f, "DeepSeek"),
             Self::Qwen => write!(f, "Qwen"),
+            Self::Zhipu => write!(f, "智谱 GLM"),
             Self::Gemini => write!(f, "Gemini"),
             Self::Groq => write!(f, "Groq"),
             Self::OpenAI => write!(f, "OpenAI"),
             Self::Custom => write!(f, "自定义"),
+            Self::Trial => write!(f, "{TRIAL_LABEL}"),
         }
     }
 }
+
+/// DeepSeek's current fast text model (DeepSeek-V4.1-Flash).
+pub const DEEPSEEK_DEFAULT_TEXT_MODEL: &str = "deepseek-flash";
+
+/// The model the trial gateway translates with. The gateway chooses it
+/// according to the token's route; this constant labels cache keys.
+pub const TRIAL_TEXT_MODEL: &str = "trial-auto";
+pub const TRIAL_VLM_MODEL: &str = "trial-auto";
+
+const TRIAL_LABEL: &str = "免费试用（7 天体验）";
+
+/// The free trial. Built-in default gateway URL points to the official HTTPS
+/// gateway (overridable via config/env); BYOK remains the default API provider.
+static TRIAL_PRESET: ProviderPreset = ProviderPreset {
+    id: RemoteProviderId::Trial,
+    label: TRIAL_LABEL,
+    base_url: "",
+    text_models: &[TRIAL_TEXT_MODEL],
+    vlm_models: &[TRIAL_VLM_MODEL],
+    default_text_model: TRIAL_TEXT_MODEL,
+    default_vlm_model: TRIAL_VLM_MODEL,
+    supports_vision: true,
+    qwen_international_base_url: None,
+    mainland_reachable: true,
+    key_url: None,
+};
+
+/// DeepSeek model IDs written by older builds. `deepseek-v4-flash` is still
+/// accepted by the API but now routes to a retired model; `deepseek-chat` is
+/// the pre-V4 name.
+const RETIRED_DEEPSEEK_TEXT_MODELS: &[&str] = &["deepseek-v4-flash", "deepseek-chat"];
 
 /// Static preset data for a remote provider.
 pub struct ProviderPreset {
@@ -52,6 +91,11 @@ pub struct ProviderPreset {
     pub default_vlm_model: &'static str,
     pub supports_vision: bool,
     pub qwen_international_base_url: Option<&'static str>,
+    /// Whether the endpoint is normally reachable from mainland China
+    /// without a proxy.
+    pub mainland_reachable: bool,
+    /// Page where users create an API key.
+    pub key_url: Option<&'static str>,
 }
 
 impl RemoteProviderId {
@@ -59,28 +103,34 @@ impl RemoteProviderId {
         match self {
             Self::DeepSeek => "deepseek",
             Self::Qwen => "qwen",
+            Self::Zhipu => "zhipu",
             Self::Gemini => "gemini",
             Self::Groq => "groq",
             Self::OpenAI => "openai",
             Self::Custom => "custom",
+            Self::Trial => "trial",
         }
     }
 
-    /// All presets in display order.
-    /// Model presets are time-sensitive (last checked 2026-07-18);
-    /// re-verify them before a release (see docs/PACKAGING_WINDOWS.md).
+    /// Every API-key provider preset in display order. The free trial is not
+    /// one of them; see [`Self::listed_presets`].
+    /// Model presets and key pages are time-sensitive (last checked
+    /// 2026-10-05); re-verify them before a release (see
+    /// docs/PACKAGING_WINDOWS.md).
     pub fn all_presets() -> &'static [ProviderPreset] {
         &[
             ProviderPreset {
                 id: RemoteProviderId::DeepSeek,
                 label: "DeepSeek",
                 base_url: "https://api.deepseek.com",
-                text_models: &["deepseek-v4-flash", "deepseek-v4-pro"],
+                text_models: &[DEEPSEEK_DEFAULT_TEXT_MODEL, "deepseek-v4-pro"],
                 vlm_models: &[],
-                default_text_model: "deepseek-v4-flash",
+                default_text_model: DEEPSEEK_DEFAULT_TEXT_MODEL,
                 default_vlm_model: "",
                 supports_vision: false,
                 qwen_international_base_url: None,
+                mainland_reachable: true,
+                key_url: Some("https://platform.deepseek.com/api_keys"),
             },
             ProviderPreset {
                 id: RemoteProviderId::Qwen,
@@ -94,50 +144,89 @@ impl RemoteProviderId {
                 qwen_international_base_url: Some(
                     "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                 ),
+                mainland_reachable: true,
+                // Beijing region, which matches the default endpoint.
+                key_url: Some(
+                    "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
+                ),
+            },
+            ProviderPreset {
+                id: RemoteProviderId::Zhipu,
+                label: "智谱 GLM（有免费模型）",
+                base_url: "https://open.bigmodel.cn/api/paas/v4",
+                // Both text models and the vision model are free of charge.
+                text_models: &["glm-4-flash-250414", "glm-4.7-flash"],
+                vlm_models: &["glm-4.6v-flash"],
+                default_text_model: "glm-4-flash-250414",
+                default_vlm_model: "glm-4.6v-flash",
+                supports_vision: true,
+                qwen_international_base_url: None,
+                mainland_reachable: true,
+                key_url: Some("https://bigmodel.cn/usercenter/proj-mgmt/apikeys"),
             },
             ProviderPreset {
                 id: RemoteProviderId::Gemini,
                 label: "Gemini (Google)",
                 base_url: "https://generativelanguage.googleapis.com/v1beta/openai/",
-                text_models: &["gemini-3.1-flash-lite", "gemini-3.5-flash"],
-                vlm_models: &["gemini-3.1-flash-lite", "gemini-3.5-flash"],
-                default_text_model: "gemini-3.1-flash-lite",
-                default_vlm_model: "gemini-3.5-flash",
+                text_models: &[
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemini-3.5-flash",
+                ],
+                vlm_models: &[
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemini-3.5-flash",
+                ],
+                default_text_model: "gemini-3.5-flash-lite",
+                default_vlm_model: "gemini-3.5-flash-lite",
                 supports_vision: true,
                 qwen_international_base_url: None,
+                mainland_reachable: false,
+                key_url: Some("https://aistudio.google.com/apikey"),
             },
             ProviderPreset {
                 id: RemoteProviderId::Groq,
                 label: "Groq (快速推理)",
                 base_url: "https://api.groq.com/openai/v1",
-                text_models: &[
-                    "openai/gpt-oss-20b",
-                    "qwen/qwen3.6-27b",
-                    "openai/gpt-oss-120b",
-                ],
+                text_models: &["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
                 vlm_models: &[],
                 default_text_model: "openai/gpt-oss-20b",
                 default_vlm_model: "",
                 supports_vision: false,
                 qwen_international_base_url: None,
+                mainland_reachable: false,
+                key_url: Some("https://console.groq.com/keys"),
             },
             ProviderPreset {
                 id: RemoteProviderId::OpenAI,
                 label: "OpenAI",
                 base_url: "https://api.openai.com",
-                text_models: &["gpt-5.4-nano", "gpt-5.4-mini"],
-                vlm_models: &["gpt-5.4-mini"],
-                default_text_model: "gpt-5.4-nano",
+                text_models: &["gpt-5.4-mini", "gpt-5.4-nano", "gpt-6-luna"],
+                vlm_models: &["gpt-5.4-mini", "gpt-5.4-nano", "gpt-6-luna"],
+                default_text_model: "gpt-5.4-mini",
                 default_vlm_model: "gpt-5.4-mini",
                 supports_vision: true,
                 qwen_international_base_url: None,
+                mainland_reachable: false,
+                key_url: Some("https://platform.openai.com/api-keys"),
             },
         ]
     }
 
     /// Look up a preset by provider id.
     pub fn preset(&self) -> Option<&'static ProviderPreset> {
+        if *self == Self::Trial {
+            return Some(&TRIAL_PRESET);
+        }
         Self::all_presets().iter().find(|p| p.id == *self)
+    }
+
+    /// Presets offered in the UI, in display order: the free trial first
+    /// when this build has one, then every API-key provider.
+    pub fn listed_presets(trial_available: bool) -> Vec<&'static ProviderPreset> {
+        let trial = trial_available.then_some(&TRIAL_PRESET);
+        trial.into_iter().chain(Self::all_presets()).collect()
     }
 
     /// Find the provider id that matches a given base_url (for UI display).
@@ -177,6 +266,26 @@ impl SourceLang {
             Self::En => Some("en-US"),
             Self::Ja => Some("ja-JP"),
             Self::Zh => Some("zh-Hans"),
+        }
+    }
+
+    /// Human-readable name for LLM prompts; `None` for Auto.
+    pub fn display_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::En => Some("English"),
+            Self::Ja => Some("Japanese"),
+            Self::Zh => Some("Chinese"),
+        }
+    }
+
+    /// Canonical wire id — matches the serde rename.
+    pub fn wire_id(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::En => "en",
+            Self::Ja => "ja",
+            Self::Zh => "zh",
         }
     }
 
@@ -280,6 +389,9 @@ pub enum LocalBackend {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub enum LocalModel {
+    /// Lightweight ultra-fast Qwen3-1.7B Q4_K_M
+    #[serde(rename = "qwen3_1_7b", alias = "qwen3_1_7_b")]
+    Qwen3_1_7B,
     /// Default Qwen3-4B Q4_K_M
     #[default]
     #[serde(rename = "qwen3_4b", alias = "qwen3_4_b")]
@@ -304,6 +416,8 @@ pub struct LocalConfig {
     pub custom_base_url: Option<String>,
     #[serde(default)]
     pub custom_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<u32>,
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -370,10 +484,19 @@ pub struct ResolvedVisionProfile {
     pub api_key: String,
     pub model: String,
     pub custom_supports_vision: bool,
+    pub trial_url: Option<String>,
+    pub trial: Option<TrialCredential>,
 }
 
 impl ResolvedVisionProfile {
     pub fn supports_vision(&self) -> bool {
+        if self.provider == RemoteProviderId::Trial {
+            return self
+                .trial
+                .as_ref()
+                .and_then(|t| t.supports_vision)
+                .unwrap_or(true);
+        }
         if self.provider == RemoteProviderId::Custom {
             return self.custom_supports_vision;
         }
@@ -401,7 +524,49 @@ impl ResolvedVisionProfile {
             vlm_model: self.model.clone(),
             custom_supports_vision: self.custom_supports_vision,
             vision: VisionApiConfig::default(),
+            trial_url: self.trial_url.clone(),
+            trial: self.trial.clone(),
         }
+    }
+}
+
+/// What redeeming a free-trial code gives. It is stored next to the API keys
+/// and treated like one: never logged and never shown in full.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrialCredential {
+    /// Bearer token for the trial gateway.
+    pub token: String,
+    /// Public ID of the token, shown in settings. Users quote it, never the
+    /// token, when they contact the author.
+    pub token_id: String,
+    /// Lifetime cap on the token's translations, if its code has one. Set
+    /// on redeem and refreshed from each usage answer, because the author
+    /// can add translations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_limit: Option<u32>,
+    /// When the token stops working (RFC 3339, Beijing time), if its code
+    /// has a validity period. Kept so that the date can still be named once
+    /// the gateway only answers `token_expired`; refreshed like the total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Gateway routing track assigned to this token (`"direct"` or `"mainland"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Whether this token supports Quality (VLM) image translation on the gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
+}
+
+impl std::fmt::Debug for TrialCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrialCredential")
+            .field("token", &"<redacted>")
+            .field("token_id", &self.token_id)
+            .field("total_limit", &self.total_limit)
+            .field("expires_at", &self.expires_at)
+            .field("route", &self.route)
+            .field("supports_vision", &self.supports_vision)
+            .finish()
     }
 }
 
@@ -423,6 +588,14 @@ pub struct ApiConfig {
     pub custom_supports_vision: bool,
     #[serde(default)]
     pub vision: VisionApiConfig,
+    /// Optional custom trial gateway base URL override (advanced settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_url: Option<String>,
+    /// Free-trial credential. Only the trial commands write it, and it is
+    /// kept when the provider changes because a redeem code works once.
+    /// Absent from the file until a code is redeemed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<TrialCredential>,
 }
 
 impl Default for ApiConfig {
@@ -432,10 +605,12 @@ impl Default for ApiConfig {
             qwen_region: None,
             base_url: String::new(),
             api_key: String::new(),
-            text_model: "deepseek-v4-flash".to_string(),
+            text_model: DEEPSEEK_DEFAULT_TEXT_MODEL.to_string(),
             vlm_model: String::new(),
             custom_supports_vision: false,
             vision: VisionApiConfig::default(),
+            trial_url: None,
+            trial: None,
         }
     }
 }
@@ -443,6 +618,9 @@ impl Default for ApiConfig {
 impl ApiConfig {
     /// Effective base_url — resolves preset URL when user hasn't overridden.
     pub fn effective_base_url(&self) -> String {
+        if self.provider == RemoteProviderId::Trial {
+            return crate::services::trial::base_url_for_config(self).unwrap_or_default();
+        }
         let configured = self.base_url.trim();
         if self.provider == RemoteProviderId::Qwen {
             let is_known_qwen_endpoint = configured.is_empty()
@@ -477,6 +655,9 @@ impl ApiConfig {
     }
 
     pub fn effective_text_model(&self) -> String {
+        if self.provider == RemoteProviderId::Trial {
+            return TRIAL_TEXT_MODEL.to_string();
+        }
         let configured = self.text_model.trim();
         if !configured.is_empty() {
             return configured.to_string();
@@ -484,12 +665,15 @@ impl ApiConfig {
         self.provider
             .preset()
             .map(|p| p.default_text_model.to_string())
-            .unwrap_or_else(|| "deepseek-v4-flash".to_string())
+            .unwrap_or_else(|| DEEPSEEK_DEFAULT_TEXT_MODEL.to_string())
     }
 
     /// Effective VLM model — returns vlm_model if non-empty, else preset default.
     /// Returns empty string if no VLM model is available.
     pub fn effective_vlm_model(&self) -> String {
+        if self.provider == RemoteProviderId::Trial {
+            return TRIAL_VLM_MODEL.to_string();
+        }
         let configured = self.vlm_model.trim();
         if !configured.is_empty() {
             return configured.to_string();
@@ -502,8 +686,16 @@ impl ApiConfig {
 
     /// Whether this provider configuration supports vision (VLM) input.
     /// For known providers: uses preset.supports_vision.
+    /// For Trial: follows gateway capability reported on credential (defaults to true in 0.3).
     /// For Custom: requires custom_supports_vision AND effective_vlm_model non-empty.
     pub fn supports_vision(&self) -> bool {
+        if self.provider == RemoteProviderId::Trial {
+            return self
+                .trial
+                .as_ref()
+                .and_then(|t| t.supports_vision)
+                .unwrap_or(true);
+        }
         if self.provider == RemoteProviderId::Custom {
             return self.custom_supports_vision && !self.effective_vlm_model().is_empty();
         }
@@ -512,6 +704,7 @@ impl ApiConfig {
 
     pub fn resolved_vision_profile(&self) -> ResolvedVisionProfile {
         let request = if self.vision.mode == VisionProfileMode::Separate {
+            let preserve_trial = self.vision.provider == RemoteProviderId::Trial;
             ApiConfig {
                 provider: self.vision.provider.clone(),
                 qwen_region: self.vision.qwen_region.clone(),
@@ -521,6 +714,16 @@ impl ApiConfig {
                 vlm_model: self.vision.model.clone(),
                 custom_supports_vision: self.vision.custom_supports_vision,
                 vision: VisionApiConfig::default(),
+                trial_url: if preserve_trial {
+                    self.trial_url.clone()
+                } else {
+                    None
+                },
+                trial: if preserve_trial {
+                    self.trial.clone()
+                } else {
+                    None
+                },
             }
         } else {
             self.clone()
@@ -532,8 +735,18 @@ impl ApiConfig {
             api_key: request.api_key.clone(),
             model: request.effective_vlm_model(),
             custom_supports_vision: request.custom_supports_vision,
+            trial_url: request.trial_url,
+            trial: request.trial,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GlossaryEntry {
+    pub source: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -546,6 +759,10 @@ pub struct TranslationConfig {
     pub target_lang: TargetLang,
     #[serde(default = "default_context_size")]
     pub context_size: usize,
+    #[serde(default)]
+    pub glossary_enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glossary_entries: Vec<GlossaryEntry>,
 }
 
 fn default_context_size() -> usize {
@@ -559,6 +776,8 @@ impl Default for TranslationConfig {
             source_lang: SourceLang::default(),
             target_lang: TargetLang::default(),
             context_size: default_context_size(),
+            glossary_enabled: false,
+            glossary_entries: Vec::new(),
         }
     }
 }
@@ -601,7 +820,7 @@ pub struct CaptureRegion {
     pub y: i32,
     pub width: u32,
     pub height: u32,
-    #[serde(default)]
+    #[serde(default = "default_border_hue")]
     pub border_hue: u32,
     #[serde(default = "default_full")]
     pub border_opacity: u32,
@@ -614,6 +833,15 @@ pub struct CaptureRegion {
     pub measured_insets: Option<[i32; 4]>,
 }
 
+/// Capture frame accent hue: cyan, close to the brand accent #22D3EE.
+const DEFAULT_BORDER_HUE: u32 = 188;
+
+/// Default capture frame hue up to config v3 (red).
+const V3_DEFAULT_BORDER_HUE: u32 = 0;
+
+fn default_border_hue() -> u32 {
+    DEFAULT_BORDER_HUE
+}
 fn default_full() -> u32 {
     100
 }
@@ -628,7 +856,7 @@ impl Default for CaptureRegion {
             y: 200,
             width: 640,
             height: 160,
-            border_hue: 0,
+            border_hue: DEFAULT_BORDER_HUE,
             border_opacity: 100,
             show_border: true,
             measured_insets: None,
@@ -652,6 +880,8 @@ pub struct DisplayConfig {
     pub font_size: u32,
     #[serde(default = "default_font_color")]
     pub font_color: String,
+    #[serde(default)]
+    pub lock_passthrough: bool,
 }
 
 fn default_bg_hue() -> u32 {
@@ -682,11 +912,12 @@ impl Default for DisplayConfig {
             font_family: default_font_family(),
             font_size: default_font_size(),
             font_color: default_font_color(),
+            lock_passthrough: false,
         }
     }
 }
 
-// ── Canonical AppConfig — version=3, no legacy fields ──────────────────────
+// ── Canonical AppConfig — version=4, no legacy fields ──────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub enum ThemeMode {
@@ -699,10 +930,28 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// Where the user runs the app. UI-only: it groups providers by
+/// reachability and orders model download sources, and never advances the
+/// pipeline generation. `Auto` is resolved by the frontend from the time zone.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UiRegion {
+    #[default]
+    Auto,
+    /// Mainland China.
+    Cn,
+    /// Everywhere else.
+    Intl,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UiConfig {
     #[serde(default)]
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub region: UiRegion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -729,8 +978,12 @@ pub struct AppConfig {
     pub onboarding_revision: u32,
 }
 
+/// Schema version this build writes. v4 moved the default capture frame hue
+/// from red to cyan (see `upgrade_schema`).
+const CONFIG_VERSION: u32 = 4;
+
 fn config_version() -> u32 {
-    3
+    CONFIG_VERSION
 }
 
 pub const CURRENT_ONBOARDING_REVISION: u32 = 1;
@@ -853,21 +1106,23 @@ struct LegacyTriggerConfig {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Migration: v2 JSON → canonical v3 AppConfig
+// Migration: v2 JSON → v3 AppConfig, then schema upgrades to CONFIG_VERSION
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Try to deserialize as canonical v3 first. If that fails, try legacy v2 migration.
+/// Try to deserialize as canonical (v3 or later) first. If that fails, try
+/// legacy v2 migration. Either way the result is upgraded to `CONFIG_VERSION`.
 /// Returns (AppConfig, was_migrated).
 pub fn load_and_migrate_config(json: &str) -> Result<(AppConfig, bool), serde_json::Error> {
-    // First try canonical v3 deserialization
+    // First try canonical deserialization
     if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(json) {
-        // Check if it's actually a v3 config (version >= 3 and no legacy fields)
+        // Check if it's actually a canonical config (version >= 3 and no legacy fields)
         if cfg.version >= 3 {
             let value = serde_json::from_str::<serde_json::Value>(json)?;
             let missing_additive_fields = value.get("onboarding_revision").is_none()
                 || value.pointer("/api/vision").is_none();
             let mut changed = normalize_canonical_config(&mut cfg) || missing_additive_fields;
             changed |= json.contains("\"qwen3_4_b\"") || json.contains("\"qwen3_8_b\"");
+            changed |= upgrade_schema(&mut cfg);
             return Ok((cfg, changed));
         }
     }
@@ -876,11 +1131,28 @@ pub fn load_and_migrate_config(json: &str) -> Result<(AppConfig, bool), serde_js
     let legacy: LegacyV2Config = serde_json::from_str(json)?;
     let (mut cfg, mut changed) = migrate_legacy_config(legacy);
     changed |= normalize_canonical_config(&mut cfg);
+    changed |= upgrade_schema(&mut cfg);
     Ok((cfg, changed))
 }
 
+/// Brings a v3 config up to `CONFIG_VERSION`. Runs once per file: the
+/// upgraded config is saved with the new version.
+fn upgrade_schema(cfg: &mut AppConfig) -> bool {
+    if cfg.version >= CONFIG_VERSION {
+        return false;
+    }
+    // v3 → v4: the capture frame accent moved from red to cyan. A hue still
+    // at the old default follows; any other hue was picked by the user.
+    if cfg.capture_region.border_hue == V3_DEFAULT_BORDER_HUE {
+        cfg.capture_region.border_hue = DEFAULT_BORDER_HUE;
+    }
+    cfg.version = CONFIG_VERSION;
+    true
+}
+
 fn normalize_canonical_config(cfg: &mut AppConfig) -> bool {
-    let mut changed = normalize_qwen_profile(
+    let mut changed = normalize_deepseek_text_model(&mut cfg.api);
+    changed |= normalize_qwen_profile(
         &cfg.api.provider,
         &mut cfg.api.qwen_region,
         &mut cfg.api.base_url,
@@ -891,6 +1163,18 @@ fn normalize_canonical_config(cfg: &mut AppConfig) -> bool {
         &mut cfg.api.vision.base_url,
     );
     changed
+}
+
+/// Move saved DeepSeek profiles off retired model IDs. Only the DeepSeek
+/// preset is touched: a Custom endpoint keeps the model name the user typed.
+fn normalize_deepseek_text_model(api: &mut ApiConfig) -> bool {
+    if api.provider != RemoteProviderId::DeepSeek
+        || !RETIRED_DEEPSEEK_TEXT_MODELS.contains(&api.text_model.trim())
+    {
+        return false;
+    }
+    api.text_model = DEEPSEEK_DEFAULT_TEXT_MODEL.to_string();
+    true
 }
 
 fn normalize_qwen_profile(
@@ -927,7 +1211,7 @@ fn normalize_qwen_profile(
     changed
 }
 
-/// Migrate a LegacyV2Config to canonical v3 AppConfig.
+/// Migrate a LegacyV2Config to a v3 AppConfig; `upgrade_schema` takes it from there.
 fn migrate_legacy_config(legacy: LegacyV2Config) -> (AppConfig, bool) {
     let mut changed = false;
     let mut cfg = AppConfig::default();
@@ -972,7 +1256,7 @@ fn migrate_legacy_config(legacy: LegacyV2Config) -> (AppConfig, bool) {
         if !model.is_empty() {
             if model == "deepseek-chat" && cfg.api.provider != RemoteProviderId::Custom {
                 // Migrate away from deprecated model for known providers
-                cfg.api.text_model = "deepseek-v4-flash".to_string();
+                cfg.api.text_model = DEEPSEEK_DEFAULT_TEXT_MODEL.to_string();
                 changed = true;
             } else {
                 // Preserve model as-is (including "deepseek-chat" for Custom)
@@ -1068,9 +1352,12 @@ mod tests {
     #[test]
     fn default_config_matches_expected_runtime_defaults() {
         let cfg = AppConfig::default();
-        assert_eq!(cfg.version, 3);
+        assert_eq!(cfg.version, 4);
+        assert_eq!(cfg.capture_region.border_hue, 188);
+        assert_eq!(cfg.capture_region.border_opacity, 100);
+        assert!(cfg.capture_region.show_border);
         assert!(matches!(cfg.api.provider, RemoteProviderId::DeepSeek));
-        assert_eq!(cfg.api.text_model, "deepseek-v4-flash");
+        assert_eq!(cfg.api.text_model, "deepseek-flash");
         assert!(cfg.api.api_key.is_empty());
         assert!(matches!(cfg.trigger.mode, TriggerMode::Manual));
         assert_eq!(cfg.trigger.hotkey, "F8");
@@ -1121,7 +1408,49 @@ mod tests {
         let (cfg, changed) = load_and_migrate_config(raw).unwrap();
         assert!(changed);
         assert_eq!(cfg.api.api_key, "keep-me");
+        assert_eq!(cfg.api.text_model, "deepseek-flash");
         assert_eq!(cfg.api.vision.mode, VisionProfileMode::FollowText);
+    }
+
+    fn canonical_config_json(provider: &str, text_model: &str) -> String {
+        let mut cfg = serde_json::to_value(AppConfig::default()).unwrap();
+        cfg["api"]["provider"] = serde_json::json!(provider);
+        cfg["api"]["text_model"] = serde_json::json!(text_model);
+        cfg.to_string()
+    }
+
+    #[test]
+    fn saved_deepseek_profiles_move_off_retired_model_ids() {
+        for retired in ["deepseek-v4-flash", "deepseek-chat"] {
+            let (cfg, changed) =
+                load_and_migrate_config(&canonical_config_json("deepseek", retired)).unwrap();
+            assert!(changed, "{retired} must be rewritten and persisted");
+            assert_eq!(cfg.api.text_model, "deepseek-flash");
+
+            let saved = serde_json::to_string(&cfg).unwrap();
+            let (_, changed_again) = load_and_migrate_config(&saved).unwrap();
+            assert!(!changed_again);
+        }
+    }
+
+    #[test]
+    fn current_deepseek_models_are_not_rewritten() {
+        for current in ["deepseek-flash", "deepseek-v4-pro"] {
+            let (cfg, changed) =
+                load_and_migrate_config(&canonical_config_json("deepseek", current)).unwrap();
+            assert!(!changed);
+            assert_eq!(cfg.api.text_model, current);
+        }
+    }
+
+    #[test]
+    fn custom_provider_keeps_retired_deepseek_model_names() {
+        for model in ["deepseek-v4-flash", "deepseek-chat"] {
+            let (cfg, changed) =
+                load_and_migrate_config(&canonical_config_json("custom", model)).unwrap();
+            assert!(!changed);
+            assert_eq!(cfg.api.text_model, model);
+        }
     }
 
     #[test]
@@ -1217,10 +1546,12 @@ mod tests {
         let cases = vec![
             (RemoteProviderId::DeepSeek, "\"deepseek\""),
             (RemoteProviderId::Qwen, "\"qwen\""),
+            (RemoteProviderId::Zhipu, "\"zhipu\""),
             (RemoteProviderId::Gemini, "\"gemini\""),
             (RemoteProviderId::Groq, "\"groq\""),
             (RemoteProviderId::OpenAI, "\"openai\""),
             (RemoteProviderId::Custom, "\"custom\""),
+            (RemoteProviderId::Trial, "\"trial\""),
         ];
         for (variant, expected_json) in cases {
             let json = serde_json::to_string(&variant).unwrap();
@@ -1246,6 +1577,64 @@ mod tests {
         assert!(json.contains("\"qwen\""));
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.api.provider, RemoteProviderId::Qwen);
+    }
+
+    #[test]
+    fn presets_record_mainland_reachability_and_key_pages() {
+        let reachable = |id: RemoteProviderId| id.preset().unwrap().mainland_reachable;
+        assert!(reachable(RemoteProviderId::DeepSeek));
+        assert!(reachable(RemoteProviderId::Qwen));
+        assert!(reachable(RemoteProviderId::Zhipu));
+        assert!(!reachable(RemoteProviderId::Gemini));
+        assert!(!reachable(RemoteProviderId::Groq));
+        assert!(!reachable(RemoteProviderId::OpenAI));
+        for preset in RemoteProviderId::all_presets() {
+            let key_url = preset.key_url.expect("every preset links its key page");
+            assert!(key_url.starts_with("https://"), "{key_url}");
+        }
+        assert!(RemoteProviderId::Custom.preset().is_none());
+    }
+
+    #[test]
+    fn zhipu_preset_uses_free_models_and_its_own_endpoint() {
+        let zhipu = RemoteProviderId::Zhipu.preset().unwrap();
+        assert_eq!(zhipu.base_url, "https://open.bigmodel.cn/api/paas/v4");
+        assert_eq!(zhipu.text_models, &["glm-4-flash-250414", "glm-4.7-flash"]);
+        assert_eq!(zhipu.default_text_model, "glm-4-flash-250414");
+        assert_eq!(zhipu.default_vlm_model, "glm-4.6v-flash");
+        assert_eq!(
+            RemoteProviderId::from_base_url("https://open.bigmodel.cn/api/paas/v4/"),
+            Some(RemoteProviderId::Zhipu)
+        );
+
+        let api = ApiConfig {
+            provider: RemoteProviderId::Zhipu,
+            text_model: String::new(),
+            ..ApiConfig::default()
+        };
+        assert_eq!(
+            api.effective_base_url(),
+            "https://open.bigmodel.cn/api/paas/v4"
+        );
+        assert_eq!(api.effective_text_model(), "glm-4-flash-250414");
+        assert_eq!(api.effective_vlm_model(), "glm-4.6v-flash");
+        assert!(api.supports_vision());
+    }
+
+    #[test]
+    fn groq_and_openai_presets_list_current_models_only() {
+        let groq = RemoteProviderId::Groq.preset().unwrap();
+        assert_eq!(
+            groq.text_models,
+            &["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+        );
+        let openai = RemoteProviderId::OpenAI.preset().unwrap();
+        assert_eq!(
+            openai.text_models,
+            &["gpt-5.4-mini", "gpt-5.4-nano", "gpt-6-luna"]
+        );
+        assert_eq!(openai.default_text_model, "gpt-5.4-mini");
+        assert!(openai.vlm_models.contains(&openai.default_vlm_model));
     }
 
     #[test]
@@ -1300,11 +1689,11 @@ mod tests {
         }"##;
         let (cfg, changed) = load_and_migrate_config(raw).unwrap();
         assert!(changed);
-        assert_eq!(cfg.version, 3);
+        assert_eq!(cfg.version, 4);
         assert!(matches!(cfg.translation.source_lang, SourceLang::En));
         assert!(matches!(cfg.translation.target_lang, TargetLang::Zh));
         assert!(matches!(cfg.translation.mode, TranslationMode::Speed));
-        assert_eq!(cfg.api.text_model, "deepseek-v4-flash");
+        assert_eq!(cfg.api.text_model, "deepseek-flash");
     }
 
     #[test]
@@ -1333,7 +1722,7 @@ mod tests {
             "first load must be Local"
         );
 
-        // Serialize v3
+        // Serialize the canonical config
         let json = serde_json::to_string(&cfg1).unwrap();
         assert!(json.contains("\"local\""), "serialized must contain local");
 
@@ -1407,18 +1796,22 @@ mod tests {
 
         // Load + migrate
         let (cfg1, _) = load_and_migrate_config(raw).unwrap();
-        assert_eq!(cfg1.version, 3);
+        assert_eq!(cfg1.version, 4);
         assert!(matches!(cfg1.translation.mode, TranslationMode::Local));
         assert!(matches!(cfg1.translation.source_lang, SourceLang::Ja));
         assert!(matches!(cfg1.translation.target_lang, TargetLang::Zh));
-        assert_eq!(cfg1.api.text_model, "deepseek-v4-flash");
+        assert_eq!(cfg1.api.text_model, "deepseek-flash");
+        assert_eq!(
+            cfg1.capture_region.border_hue, 120,
+            "a hue the user picked survives the upgrade"
+        );
 
-        // Serialize v3
+        // Serialize the canonical config
         let json = serde_json::to_string(&cfg1).unwrap();
 
         // Reload — must still be Local
         let (cfg2, migrated) = load_and_migrate_config(&json).unwrap();
-        assert!(!migrated, "v3 reload should not need migration");
+        assert!(!migrated, "canonical reload should not need migration");
         assert!(matches!(cfg2.translation.mode, TranslationMode::Local));
         assert!(matches!(cfg2.translation.source_lang, SourceLang::Ja));
         assert!(matches!(cfg2.translation.target_lang, TargetLang::Zh));
@@ -1435,16 +1828,78 @@ mod tests {
             "translation": {"engine": "online"}
         }"#;
         let (cfg, _) = load_and_migrate_config(raw).unwrap();
-        assert_eq!(cfg.api.text_model, "deepseek-v4-flash");
+        assert_eq!(cfg.api.text_model, "deepseek-flash");
     }
 
     #[test]
-    fn v3_config_loads_without_migration() {
+    fn current_config_loads_without_migration() {
         let cfg = AppConfig::default();
         let json = serde_json::to_string(&cfg).unwrap();
         let (loaded, migrated) = load_and_migrate_config(&json).unwrap();
         assert!(!migrated);
-        assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.version, 4);
+    }
+
+    // ── v3→v4 upgrade: capture frame hue ──
+
+    fn config_json(version: u32, border_hue: u32) -> String {
+        let mut cfg = serde_json::to_value(AppConfig::default()).unwrap();
+        cfg["version"] = serde_json::json!(version);
+        cfg["capture_region"]["border_hue"] = serde_json::json!(border_hue);
+        cfg.to_string()
+    }
+
+    #[test]
+    fn v3_config_with_the_old_red_default_moves_to_cyan_once() {
+        let (cfg, changed) = load_and_migrate_config(&config_json(3, 0)).unwrap();
+        assert!(changed, "the upgrade must be saved");
+        assert_eq!(cfg.version, 4);
+        assert_eq!(cfg.capture_region.border_hue, 188);
+
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let (reloaded, changed_again) = load_and_migrate_config(&saved).unwrap();
+        assert!(!changed_again);
+        assert_eq!(reloaded.capture_region.border_hue, 188);
+    }
+
+    #[test]
+    fn v3_config_keeps_a_hue_the_user_picked() {
+        let (cfg, changed) = load_and_migrate_config(&config_json(3, 120)).unwrap();
+        assert!(changed, "the version bump must be saved");
+        assert_eq!(cfg.version, 4);
+        assert_eq!(cfg.capture_region.border_hue, 120);
+    }
+
+    #[test]
+    fn v4_config_keeps_red_when_the_user_chose_it() {
+        let (cfg, changed) = load_and_migrate_config(&config_json(4, 0)).unwrap();
+        assert!(!changed);
+        assert_eq!(cfg.version, 4);
+        assert_eq!(cfg.capture_region.border_hue, 0);
+    }
+
+    #[test]
+    fn legacy_v2_config_with_the_old_default_hue_moves_to_cyan() {
+        let raw = r#"{
+            "version": 2,
+            "api": {"mode": "custom", "api_key": "sk-test", "model": "deepseek-chat"},
+            "capture_region": {"x": 10, "y": 20, "width": 640, "height": 160, "border_hue": 0, "border_opacity": 80, "show_border": true}
+        }"#;
+        let (cfg, changed) = load_and_migrate_config(raw).unwrap();
+        assert!(changed);
+        assert_eq!(cfg.version, 4);
+        assert_eq!(cfg.capture_region.border_hue, 188);
+        assert_eq!(cfg.capture_region.border_opacity, 80);
+        assert_eq!((cfg.capture_region.x, cfg.capture_region.y), (10, 20));
+    }
+
+    #[test]
+    fn capture_region_without_a_hue_uses_the_cyan_default() {
+        let region: CaptureRegion =
+            serde_json::from_str(r#"{"x": 0, "y": 0, "width": 640, "height": 160}"#).unwrap();
+        assert_eq!(region.border_hue, 188);
+        assert_eq!(region.border_opacity, 100);
+        assert!(region.show_border);
     }
 
     // ── Effective URL/model tests ──
@@ -1479,7 +1934,7 @@ mod tests {
             text_model: String::new(),
             ..Default::default()
         };
-        assert_eq!(cfg.effective_text_model(), "gemini-3.1-flash-lite");
+        assert_eq!(cfg.effective_text_model(), "gemini-3.5-flash-lite");
     }
 
     #[test]
@@ -1533,6 +1988,23 @@ mod tests {
         assert_eq!(TargetLang::En.display_name(), "English");
         assert_eq!(TargetLang::Ja.display_name(), "日本語");
         assert_eq!(TargetLang::Zh.display_name(), "Simplified Chinese");
+    }
+
+    #[test]
+    fn source_language_prompt_names_and_wire_ids() {
+        assert_eq!(SourceLang::En.display_name(), Some("English"));
+        assert_eq!(SourceLang::Ja.display_name(), Some("Japanese"));
+        assert_eq!(SourceLang::Zh.display_name(), Some("Chinese"));
+        assert_eq!(SourceLang::Auto.display_name(), None);
+        for lang in [
+            SourceLang::Auto,
+            SourceLang::En,
+            SourceLang::Ja,
+            SourceLang::Zh,
+        ] {
+            let serde_wire = serde_json::to_string(&lang).unwrap();
+            assert_eq!(format!("\"{}\"", lang.wire_id()), serde_wire);
+        }
     }
 
     #[test]
@@ -1591,6 +2063,7 @@ mod tests {
     #[test]
     fn local_model_wire_ids_roundtrip() {
         for (model, expected) in [
+            (LocalModel::Qwen3_1_7B, "\"qwen3_1_7b\""),
             (LocalModel::Qwen3_4B, "\"qwen3_4b\""),
             (LocalModel::Qwen3_8B, "\"qwen3_8b\""),
             (LocalModel::Custom, "\"custom\""),
@@ -1710,7 +2183,7 @@ mod tests {
             vlm_model: String::new(),
             ..Default::default()
         };
-        assert_eq!(cfg.effective_vlm_model(), "gemini-3.5-flash");
+        assert_eq!(cfg.effective_vlm_model(), "gemini-3.5-flash-lite");
     }
 
     // ── supports_vision tests ──
@@ -1809,5 +2282,193 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("\"ui\""));
         assert!(json.contains("\"system\""));
+    }
+
+    #[test]
+    fn ui_region_wire_values_match_the_typescript_mirror() {
+        assert_eq!(AppConfig::default().ui.region, UiRegion::Auto);
+        for (region, expected) in [
+            (UiRegion::Auto, "\"auto\""),
+            (UiRegion::Cn, "\"cn\""),
+            (UiRegion::Intl, "\"intl\""),
+        ] {
+            assert_eq!(serde_json::to_string(&region).unwrap(), expected);
+            let parsed: UiRegion = serde_json::from_str(expected).unwrap();
+            assert_eq!(parsed, region);
+        }
+    }
+
+    // ── Free trial ──
+
+    #[test]
+    fn trial_is_listed_first_and_only_when_available() {
+        let hidden: Vec<_> = RemoteProviderId::listed_presets(false)
+            .iter()
+            .map(|preset| preset.id.clone())
+            .collect();
+        assert!(!hidden.contains(&RemoteProviderId::Trial));
+        assert_eq!(hidden.len(), RemoteProviderId::all_presets().len());
+
+        let listed = RemoteProviderId::listed_presets(true);
+        assert_eq!(listed[0].id, RemoteProviderId::Trial);
+        assert_eq!(listed.len(), hidden.len() + 1);
+        assert!(RemoteProviderId::all_presets()
+            .iter()
+            .all(|preset| preset.id != RemoteProviderId::Trial));
+    }
+
+    #[test]
+    fn trial_preset_supports_dual_track_text_and_vision_without_user_endpoint() {
+        let trial = RemoteProviderId::Trial.preset().unwrap();
+        assert_eq!(trial.label, "免费试用（7 天体验）");
+        assert_eq!(RemoteProviderId::Trial.to_string(), trial.label);
+        assert_eq!(RemoteProviderId::Trial.as_wire_id(), "trial");
+        assert!(trial.supports_vision);
+        assert_eq!(trial.vlm_models, &[TRIAL_VLM_MODEL]);
+        assert!(trial.mainland_reachable);
+        assert!(trial.key_url.is_none());
+        assert!(trial.base_url.is_empty());
+        assert_eq!(trial.text_models, &[TRIAL_TEXT_MODEL]);
+        // An empty preset endpoint must never make the trial match a URL.
+        assert_eq!(RemoteProviderId::from_base_url(""), None);
+    }
+
+    #[test]
+    fn trial_endpoint_and_model_are_not_user_editable() {
+        let api = ApiConfig {
+            provider: RemoteProviderId::Trial,
+            base_url: "https://attacker.example/v1".to_string(),
+            text_model: "some-other-model".to_string(),
+            vlm_model: "some-vision-model".to_string(),
+            ..ApiConfig::default()
+        };
+        assert_eq!(api.effective_text_model(), TRIAL_TEXT_MODEL);
+        assert_eq!(api.effective_vlm_model(), TRIAL_VLM_MODEL);
+        assert_eq!(
+            api.effective_base_url(),
+            crate::services::trial::base_url().unwrap_or_default()
+        );
+        assert!(api.supports_vision());
+    }
+
+    #[test]
+    fn trial_credential_is_only_written_once_redeemed_and_never_debug_printed() {
+        let json = serde_json::to_value(ApiConfig::default()).unwrap();
+        assert!(json.get("trial").is_none(), "{json}");
+
+        let api = ApiConfig {
+            provider: RemoteProviderId::Trial,
+            trial: Some(TrialCredential {
+                token: "otk_test_000000000000000000000000000".to_string(),
+                token_id: "t_9b130ddfe9".to_string(),
+                total_limit: Some(1500),
+                expires_at: Some("2026-10-31T14:23:05+08:00".to_string()),
+                route: Some("direct".to_string()),
+                supports_vision: Some(true),
+            }),
+            ..ApiConfig::default()
+        };
+        let json = serde_json::to_string(&api).unwrap();
+        let loaded: ApiConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.trial, api.trial);
+        assert_eq!(loaded.provider, RemoteProviderId::Trial);
+        let debug = format!("{api:?}");
+        assert!(!debug.contains("otk_"), "{debug}");
+        assert!(debug.contains("t_9b130ddfe9"), "{debug}");
+        assert!(debug.contains("2026-10-31T14:23:05+08:00"), "{debug}");
+    }
+
+    #[test]
+    fn trial_credentials_without_code_rules_load_and_save_unchanged() {
+        // Saved by a client for gateway 0.1.0, or for a code without a total
+        // cap or a validity period.
+        let saved = r#"{"token":"otk_test_000000000000000000000000000","token_id":"t_9b130ddfe9"}"#;
+        let loaded: TrialCredential = serde_json::from_str(saved).unwrap();
+        assert_eq!(loaded.total_limit, None);
+        assert_eq!(loaded.expires_at, None);
+        assert_eq!(loaded.route, None);
+        assert_eq!(loaded.supports_vision, None);
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), saved);
+
+        let with_rules = TrialCredential {
+            total_limit: Some(1500),
+            expires_at: Some("2026-10-31T14:23:05+08:00".to_string()),
+            ..loaded
+        };
+        assert_eq!(
+            serde_json::to_value(&with_rules).unwrap(),
+            serde_json::json!({
+                "token": "otk_test_000000000000000000000000000",
+                "token_id": "t_9b130ddfe9",
+                "total_limit": 1500,
+                "expires_at": "2026-10-31T14:23:05+08:00",
+            })
+        );
+    }
+
+    #[test]
+    fn configs_saved_before_the_trial_load_and_save_unchanged() {
+        let saved = serde_json::to_string_pretty(&AppConfig::default()).unwrap();
+        assert!(!saved.contains("trial"), "{saved}");
+        let (loaded, changed) = load_and_migrate_config(&saved).unwrap();
+        assert!(!changed);
+        assert!(loaded.api.trial.is_none());
+        assert_eq!(serde_json::to_string_pretty(&loaded).unwrap(), saved);
+    }
+
+    #[test]
+    fn resolved_vision_profile_preserves_trial_credentials() {
+        let credential = TrialCredential {
+            token: "otk_test_000000000000000000000000000".to_string(),
+            token_id: "t_9b130ddfe9".to_string(),
+            total_limit: None,
+            expires_at: None,
+            route: Some("mainland".to_string()),
+            supports_vision: Some(true),
+        };
+        let mut api = ApiConfig {
+            provider: RemoteProviderId::Trial,
+            trial_url: Some("https://try.meetgloss.com/ot".to_string()),
+            trial: Some(credential.clone()),
+            ..ApiConfig::default()
+        };
+
+        let followed = api.resolved_vision_profile();
+        assert!(followed.supports_vision());
+        assert_eq!(followed.trial.as_ref(), Some(&credential));
+        assert_eq!(
+            followed.trial_url.as_deref(),
+            Some("https://try.meetgloss.com/ot")
+        );
+        let vision_api = followed.to_api_config();
+        assert_eq!(vision_api.trial.as_ref(), Some(&credential));
+        assert_eq!(
+            vision_api.trial_url.as_deref(),
+            Some("https://try.meetgloss.com/ot")
+        );
+
+        api.trial.as_mut().unwrap().supports_vision = Some(false);
+        assert!(!api.resolved_vision_profile().supports_vision());
+
+        // Independent third-party vision profiles must still never carry trial credentials.
+        api.vision.mode = VisionProfileMode::Separate;
+        api.vision.provider = RemoteProviderId::Qwen;
+        let separate = api.resolved_vision_profile();
+        assert!(separate.trial.is_none());
+        assert!(separate.trial_url.is_none());
+        assert!(separate.to_api_config().trial.is_none());
+    }
+
+    #[test]
+    fn config_without_region_defaults_to_auto_without_resave() {
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        value["ui"].as_object_mut().unwrap().remove("region");
+        let (cfg, changed) = load_and_migrate_config(&value.to_string()).unwrap();
+        assert_eq!(cfg.ui.region, UiRegion::Auto);
+        assert!(!changed);
+
+        value["ui"]["region"] = serde_json::json!("cn");
+        let (cfg, _) = load_and_migrate_config(&value.to_string()).unwrap();
+        assert_eq!(cfg.ui.region, UiRegion::Cn);
     }
 }

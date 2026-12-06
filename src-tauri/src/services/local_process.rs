@@ -222,7 +222,11 @@ pub fn find_available_port() -> std::io::Result<u16> {
 pub async fn check_health(endpoint: &str) -> bool {
     let url = format!("{endpoint}/health");
     // Loopback only: bypass HTTP(S)_PROXY / ALL_PROXY for the local server.
-    let Ok(client) = reqwest::Client::builder().no_proxy().build() else {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
         return false;
     };
     match client

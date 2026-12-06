@@ -20,11 +20,16 @@ These generated files intentionally exclude tests, build-only tools, type declar
 
 ## Qwen GGUF model files downloaded at runtime
 
-Qwen GGUF model files are not included in the installer. A user who enables local translation may choose to have OverlayTrans download one of the following files at runtime from Hugging Face into the application's user-data directory. Both upstream repositories identify the models as Apache-2.0 licensed.
+Qwen GGUF model files are not included in the installer. A user who enables local translation may choose to have OverlayTrans download one of the following files at runtime into the application's user-data directory. When the region is set to (or detected as) mainland China, the download tries the ModelScope copy of the same repository first and falls back to Hugging Face; elsewhere it starts with Hugging Face and falls back to ModelScope. Either way the file must match the pinned size and SHA-256. The Hugging Face and ModelScope repositories identify the models as Apache-2.0 licensed.
 
-- `Qwen/Qwen3-4B-GGUF`, revision `bc640142c66e1fdd12af0bd68f40445458f3869b`, file `Qwen3-4B-Q4_K_M.gguf`  
-  Source: <https://huggingface.co/Qwen/Qwen3-4B-GGUF/tree/bc640142c66e1fdd12af0bd68f40445458f3869b>
-- `Qwen/Qwen3-8B-GGUF`, revision `7c41481f57cb95916b40956ab2f0b139b296d974`, file `Qwen3-8B-Q4_K_M.gguf`  
-  Source: <https://huggingface.co/Qwen/Qwen3-8B-GGUF/tree/7c41481f57cb95916b40956ab2f0b139b296d974>
+- `ggml-org/Qwen3-1.7B-GGUF`, revision `daeb8e2d528a760970442092f6bf1e55c3b659eb`, file `Qwen3-1.7B-Q4_K_M.gguf`
+  - Source: <https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/tree/daeb8e2d528a760970442092f6bf1e55c3b659eb>
+  - ModelScope copy: <https://www.modelscope.cn/models/ggml-org/Qwen3-1.7B-GGUF> (commit `246e6d5371b890e63875c901f7d18e970c3e7b8d`)
+- `Qwen/Qwen3-4B-GGUF`, revision `bc640142c66e1fdd12af0bd68f40445458f3869b`, file `Qwen3-4B-Q4_K_M.gguf`
+  - Source: <https://huggingface.co/Qwen/Qwen3-4B-GGUF/tree/bc640142c66e1fdd12af0bd68f40445458f3869b>
+  - ModelScope copy: <https://www.modelscope.cn/models/Qwen/Qwen3-4B-GGUF> (commit `8cca206c792af04f8d452368bd30b43ec18007f1`)
+- `Qwen/Qwen3-8B-GGUF`, revision `7c41481f57cb95916b40956ab2f0b139b296d974`, file `Qwen3-8B-Q4_K_M.gguf`
+  - Source: <https://huggingface.co/Qwen/Qwen3-8B-GGUF/tree/7c41481f57cb95916b40956ab2f0b139b296d974>
+  - ModelScope copy: <https://www.modelscope.cn/models/Qwen/Qwen3-8B-GGUF> (commit `c38f9307f3d23c914614557de83d66c0104f942c`)
 
 The model repositories and their license information remain available from the source links above. Because the GGUF files are downloaded only at runtime and are not bundled, their model files and license text are not part of the installer resources described in the preceding sections.
