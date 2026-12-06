@@ -1,7 +1,18 @@
-/** Generate every platform icon from the approved Kyberagerie no-hex masters. */
+/**
+ * Generate the desktop icon set from the approved Kyberagerie no-hex masters.
+ * OverlayTrans ships only for Windows, so no Android or iOS icons are produced.
+ */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -129,18 +140,28 @@ async function main() {
   const compact = readFileSync(COMPACT_PATH);
   const monoLightCompact = readFileSync(MONO_LIGHT_COMPACT_PATH);
 
-  console.log("Generating full-platform icons from the approved no-hex master...");
+  console.log("Generating desktop icons from the approved no-hex master...");
   const generatedInputDir = resolve(ROOT, "src-tauri", "target", "brand-assets");
   mkdirSync(generatedInputDir, { recursive: true });
   const generatedInput = resolve(generatedInputDir, "platform-icon-input.png");
   writeFileSync(generatedInput, await renderBrandIcon(sharp, detailed, 1024));
+  // `tauri icon` always writes android/ and ios/ folders as well, so it runs
+  // in a scratch folder and only its top-level desktop files are copied over.
+  const tauriIconOutput = resolve(generatedInputDir, "tauri-icon");
+  rmSync(tauriIconOutput, { recursive: true, force: true });
   const tauriCli = resolve(ROOT, "node_modules", "@tauri-apps", "cli", "tauri.js");
-  const generated = spawnSync(process.execPath, [tauriCli, "icon", generatedInput], {
-    cwd: ROOT,
-    stdio: "inherit",
-  });
+  const generated = spawnSync(
+    process.execPath,
+    [tauriCli, "icon", generatedInput, "--output", tauriIconOutput],
+    { cwd: ROOT, stdio: "inherit" },
+  );
   if (generated.status !== 0) {
     throw new Error(`tauri icon failed with exit code ${generated.status ?? "unknown"}`);
+  }
+  for (const entry of readdirSync(tauriIconOutput, { withFileTypes: true })) {
+    if (entry.isFile()) {
+      copyFileSync(resolve(tauriIconOutput, entry.name), resolve(ICONS_DIR, entry.name));
+    }
   }
 
   // Any genuinely small platform PNG uses the compact master for legibility.
@@ -194,8 +215,6 @@ async function main() {
     resolve(ICONS_DIR, "icon.icns"),
     resolve(ICONS_DIR, "icon.ico"),
     resolve(ICONS_DIR, "StoreLogo.png"),
-    ...walkFiles(resolve(ICONS_DIR, "android")),
-    ...walkFiles(resolve(ICONS_DIR, "ios")),
   ].filter((path) => statSync(path).isFile());
   const manifest = {
     schema_version: 1,

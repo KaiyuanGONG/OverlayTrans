@@ -12,7 +12,10 @@ describe("third-party notices bundle contract", () => {
     });
   });
 
-  it("describes both pinned Qwen GGUF downloads as Apache-2.0 runtime downloads, not bundled files", () => {
+  it("describes all pinned Qwen GGUF downloads as Apache-2.0 runtime downloads, not bundled files", () => {
+    expect(notices).toContain("ggml-org/Qwen3-1.7B-GGUF");
+    expect(notices).toContain("daeb8e2d528a760970442092f6bf1e55c3b659eb");
+    expect(notices).toContain("Qwen3-1.7B-Q4_K_M.gguf");
     expect(notices).toContain("Qwen/Qwen3-4B-GGUF");
     expect(notices).toContain("bc640142c66e1fdd12af0bd68f40445458f3869b");
     expect(notices).toContain("Qwen3-4B-Q4_K_M.gguf");

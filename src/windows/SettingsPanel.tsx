@@ -9,9 +9,10 @@ import { useConfigStore } from "@/stores/configStore";
 import { useLangStore } from "@/stores/langStore";
 import { useThemeStore } from "@/stores/themeStore";
 import brandSignal from "@/assets/brand/chameleon-signal.svg";
-import { LangCode, type I18nKeys } from "@/i18n";
+import { fill, LangCode, type I18nKeys } from "@/i18n";
 import {
   apiTestAvailable,
+  type ApiTestResult,
   qualityCapability,
   resolvedVisionProfile,
   resolvePresetBaseUrl,
@@ -21,7 +22,23 @@ import {
   SUPPORTED_SOURCE_LANGS,
   SUPPORTED_TARGET_LANGS,
 } from "@/lib/configContract";
+import { groupPresets, needsOverseasNetwork, resolveRegion, type ResolvedRegion } from "@/lib/region";
+import {
+  isSettingsTab,
+  SETTINGS_TAB_EVENT,
+  takeRequestedSettingsTab,
+  type SettingsTab,
+} from "@/lib/settingsNavigation";
+import {
+  SENSITIVITY_LEVELS,
+  SENSITIVITY_THRESHOLD,
+  sensitivityLevel,
+} from "@/lib/triggerSensitivity";
 import { userFacingErrorKey } from "@/lib/userFacingError";
+import { MAX_GLOSSARY_FILE_BYTES, parseGlossaryText, PRESET_GLOSSARIES } from "@/lib/glossary";
+import { fetchTrialAvailable, hasTrialToken, openTrialPortal, TRIAL_PROVIDER_ID } from "@/lib/trial";
+import { ProviderOptions } from "@/components/ProviderOptions";
+import { TrialSection } from "@/components/TrialSection";
 import {
   AppConfig,
   LocalBackend,
@@ -31,6 +48,7 @@ import {
   TargetLang,
   ThemeMode,
   TranslationMode,
+  UiRegion,
 } from "@/types/config";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -47,15 +65,11 @@ import {
   RotateCcw,
   ExternalLink,
   Bug,
+  ChevronDown,
+  TriangleAlert,
 } from "lucide-react";
 
-type Tab =
-  | "trigger"
-  | "display"
-  | "capture"
-  | "translation"
-  | "api"
-  | "about";
+type Tab = SettingsTab;
 
 const ABOUT_LINKS = {
   repo: "https://github.com/KaiyuanGONG/OverlayTrans",
@@ -69,6 +83,7 @@ export default function SettingsPanel() {
   const [activeTab, setActiveTab] = useState<Tab>("trigger");
   const [saved, setSaved] = useState(false);
   const [presets, setPresets] = useState<PresetInfo[]>([]);
+  const [trialAvailable, setTrialAvailable] = useState(false);
 
   // Initialize theme from config
   useEffect(() => {
@@ -104,6 +119,19 @@ export default function SettingsPanel() {
     };
   }, []);
 
+  // Error notices elsewhere can ask for the tab that fixes the problem.
+  useEffect(() => {
+    const requested = takeRequestedSettingsTab();
+    if (requested) setActiveTab(requested);
+    const unlisten = listen<string>(SETTINGS_TAB_EVENT, (event) => {
+      takeRequestedSettingsTab();
+      if (isSettingsTab(event.payload)) setActiveTab(event.payload);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, []);
+
   useEffect(() => {
     void loadConfig();
 
@@ -116,6 +144,7 @@ export default function SettingsPanel() {
       }
     };
     void loadPresets();
+    void fetchTrialAvailable().then(setTrialAvailable);
   }, []);
 
   const handleChange = async <K extends keyof AppConfig>(
@@ -235,7 +264,7 @@ export default function SettingsPanel() {
         {activeTab === "api" && (
           <ApiTab config={config} onChange={handleChange} presets={presets} isLoading={isLoading} />
         )}
-        {activeTab === "about" && <AboutTab />}
+        {activeTab === "about" && <AboutTab trialAvailable={trialAvailable} />}
         </>}
       </main>
     </div>
@@ -261,7 +290,50 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-function TriggerTab({ config, onChange }: { config: AppConfig; onChange: ChangeHandler }) {
+/** A small square showing the color a hue slider currently produces. */
+function ColorSwatch({ color, label }: { color: string; label: string }) {
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className="inline-block h-5 w-5 shrink-0 rounded border border-slate-300 dark:border-slate-600"
+      style={{ backgroundColor: color }}
+    />
+  );
+}
+
+/** Corner bracket placement for the capture frame preview. */
+const FRAME_SWATCH_BRACKETS = [
+  "-left-px -top-px border-l-2 border-t-2 rounded-tl-[4px]",
+  "-right-px -top-px border-r-2 border-t-2 rounded-tr-[4px]",
+  "-left-px -bottom-px border-l-2 border-b-2 rounded-bl-[4px]",
+  "-right-px -bottom-px border-r-2 border-b-2 rounded-br-[4px]",
+];
+
+/** A miniature of the capture box frame (hairline and corner brackets) in the chosen hue. */
+function CaptureFrameSwatch({ color, label }: { color: string; label: string }) {
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className="relative inline-block h-5 w-7 shrink-0 rounded border border-slate-300 bg-slate-700 dark:border-slate-600 dark:bg-slate-800"
+    >
+      <span className="absolute inset-[2px] rounded-[4px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.3)]">
+        {FRAME_SWATCH_BRACKETS.map((position) => (
+          <span
+            key={position}
+            className={`absolute h-1.5 w-1.5 ${position}`}
+            style={{ borderColor: color }}
+          />
+        ))}
+      </span>
+    </span>
+  );
+}
+
+export function TriggerTab({ config, onChange }: { config: AppConfig; onChange: ChangeHandler }) {
   const { t } = useLangStore();
   return (
     <div>
@@ -300,19 +372,35 @@ function TriggerTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
         </span>
       </Row>
       <Row label={t("trigger_threshold")}>
-        <input
-          type="range"
-          min={1}
-          max={20}
-          value={config.trigger.change_threshold}
-          onChange={(e) =>
-            onChange("trigger", { ...config.trigger, change_threshold: Number(e.target.value) })
-          }
-        />
-        <span className="text-slate-600 dark:text-slate-300 text-sm w-6 text-right">
-          {config.trigger.change_threshold}
-        </span>
+        <div
+          role="radiogroup"
+          aria-label={t("trigger_threshold")}
+          className="inline-flex rounded-lg bg-slate-200 p-1 dark:bg-slate-700"
+        >
+          {SENSITIVITY_LEVELS.map((level) => {
+            const selected = sensitivityLevel(config.trigger.change_threshold) === level;
+            return (
+              <button
+                key={level}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={`rounded-md px-3 py-1 text-xs transition-colors ${
+                  selected
+                    ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-500 dark:text-white"
+                    : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                }`}
+                onClick={() =>
+                  onChange("trigger", { ...config.trigger, change_threshold: SENSITIVITY_THRESHOLD[level] })
+                }
+              >
+                {t(`trigger_sensitivity_${level}`)}
+              </button>
+            );
+          })}
+        </div>
       </Row>
+      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{t("trigger_threshold_hint")}</p>
     </div>
   );
 }
@@ -345,6 +433,8 @@ function DisplayTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
             onChange("display", { ...config.display, bg_hue: Number(e.target.value) })
           }
         />
+        {/* Same color the translation panel draws, without its opacity. */}
+        <ColorSwatch color={`hsl(${config.display.bg_hue}, 28%, 18%)`} label={t("display_hue_swatch")} />
         <span className="text-sm text-slate-600 dark:text-slate-300 w-8">{config.display.bg_hue}</span>
       </Row>
       <Row label={t("display_bg_opacity")}>
@@ -357,7 +447,7 @@ function DisplayTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
             onChange("display", { ...config.display, bg_opacity: Number(e.target.value) })
           }
         />
-        <span className="text-sm text-slate-600 dark:text-slate-300 w-8">{config.display.bg_opacity}%</span>
+        <span className="text-sm text-slate-600 dark:text-slate-300 w-10">{config.display.bg_opacity}%</span>
       </Row>
       <Row label={t("display_font_size")}>
         <input
@@ -413,6 +503,15 @@ function DisplayTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
           />
         </Row>
       )}
+      <Row label={t("display_lock_passthrough")}>
+        <input
+          type="checkbox"
+          checked={Boolean(config.display.lock_passthrough)}
+          onChange={(e) =>
+            onChange("display", { ...config.display, lock_passthrough: e.target.checked })
+          }
+        />
+      </Row>
       <div className="mt-5 border-t border-slate-200 dark:border-slate-700/50 pt-4">
         <p className="mb-2 text-sm text-slate-600 dark:text-slate-300">{t("display_preview_title")}</p>
         <div
@@ -432,7 +531,7 @@ function DisplayTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
   );
 }
 
-function CaptureTab({ config, onChange }: { config: AppConfig; onChange: ChangeHandler }) {
+export function CaptureTab({ config, onChange }: { config: AppConfig; onChange: ChangeHandler }) {
   const { t } = useLangStore();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -456,10 +555,10 @@ function CaptureTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
     setTestResult(null);
     try {
       const result = await invoke<string>("test_ocr_engine");
-      setTestResult(`${t("ocr_test_success")}: "${result}"`);
+      setTestResult(fill(t("ocr_test_success"), { text: result }));
     } catch (e) {
       console.error("OCR test failed:", e);
-      setTestResult(`${t("ocr_test_error")}：${t(userFacingErrorKey(e, "translation"))}`);
+      setTestResult(fill(t("ocr_test_error"), { reason: t(userFacingErrorKey(e, "translation")) }));
     } finally {
       setTesting(false);
     }
@@ -487,6 +586,8 @@ function CaptureTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
             onChange("capture_region", { ...config.capture_region, border_hue: Number(e.target.value) })
           }
         />
+        {/* Same color the capture frame's corner brackets use, without its opacity. */}
+        <CaptureFrameSwatch color={`hsl(${config.capture_region.border_hue}, 90%, 55%)`} label={t("capture_hue_swatch")} />
         <span className="text-sm text-slate-600 dark:text-slate-300 w-8">{config.capture_region.border_hue}</span>
       </Row>
       <Row label={t("capture_border_opacity")}>
@@ -499,7 +600,7 @@ function CaptureTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
             onChange("capture_region", { ...config.capture_region, border_opacity: Number(e.target.value) })
           }
         />
-        <span className="text-sm text-slate-600 dark:text-slate-300 w-8">{config.capture_region.border_opacity}%</span>
+        <span className="text-sm text-slate-600 dark:text-slate-300 w-10">{config.capture_region.border_opacity}%</span>
       </Row>
 
       <div className="mt-5 border-t border-slate-200 dark:border-slate-700/50 pt-4">
@@ -543,7 +644,7 @@ function CaptureTab({ config, onChange }: { config: AppConfig; onChange: ChangeH
   );
 }
 
-function TranslationTab({
+export function TranslationTab({
   config,
   onChange,
   presets,
@@ -559,26 +660,42 @@ function TranslationTab({
   const mode = config.translation.mode ?? "speed";
   const sourceLang = config.translation.source_lang ?? "en";
   const targetLang = config.translation.target_lang ?? "zh";
+  const glossaryEntries = config.translation.glossary_entries ?? [];
+  const glossaryEnabled = Boolean(config.translation.glossary_enabled);
+  const glossaryFileRef = useRef<HTMLInputElement>(null);
+  const [glossaryError, setGlossaryError] = useState<string | null>(null);
 
   const qualityAvailable = qualityCapability(config.api, presets);
 
-  // Check OCR language pack availability for Speed/Local modes
-  const [ocrLangAvailable, setOcrLangAvailable] = useState<boolean | null>(null);
+  // Speed and Local modes read the text with Windows OCR, which needs the
+  // language pack. Only warn once the check says it is missing (or failed).
+  const [ocrLang, setOcrLang] = useState<"checking" | "ok" | "missing" | "unknown">("checking");
   const needsOcr = mode === "speed" || mode === "local";
 
   useEffect(() => {
     if (!needsOcr || sourceLang === "auto") {
-      setOcrLangAvailable(null);
+      setOcrLang("ok");
       return;
     }
     // Map source lang to BCP-47 tag
     const tagMap: Record<string, string> = { en: "en-US", ja: "ja-JP", zh: "zh-Hans" };
     const tag = tagMap[sourceLang];
     if (!tag) {
-      setOcrLangAvailable(null);
+      setOcrLang("unknown");
       return;
     }
-    invoke<boolean>("check_ocr_language", { lang: tag }).then(setOcrLangAvailable).catch(() => setOcrLangAvailable(null));
+    let active = true;
+    setOcrLang("checking");
+    Promise.resolve(invoke<boolean>("check_ocr_language", { lang: tag }))
+      .then((installed) => {
+        if (active) setOcrLang(installed === false ? "missing" : installed ? "ok" : "unknown");
+      })
+      .catch(() => {
+        if (active) setOcrLang("unknown");
+      });
+    return () => {
+      active = false;
+    };
   }, [sourceLang, needsOcr]);
 
   return (
@@ -599,7 +716,7 @@ function TranslationTab({
         >
           <option value="speed">{t("mode_speed")}</option>
           <option value="quality" disabled={!qualityAvailable}>
-            {t("mode_quality")}{!qualityAvailable ? ` (${t("mode_quality_no_vision")})` : ""}
+            {qualityAvailable ? t("mode_quality") : t("mode_quality_no_vision")}
           </option>
           <option value="local">
             {t("mode_local")}
@@ -625,7 +742,7 @@ function TranslationTab({
       )}
       {mode === "local" && (
         <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 p-2 rounded">
-          {t("mode_local_desc")}
+          {t("local_section_hint")}
         </div>
       )}
 
@@ -669,15 +786,14 @@ function TranslationTab({
         </select>
       </Row>
 
-      {sourceLang !== "en" && (
-        <div className="mt-1 text-xs text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-700 p-2 rounded">
-          {t("translation_winrt_lang_warn")}
+      {needsOcr && ocrLang === "missing" && (
+        <div className="mt-1 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 p-2 rounded">
+          {t("ocr_lang_missing_hint")}
         </div>
       )}
-
-      {needsOcr && ocrLangAvailable === false && (
-        <div className="mt-1 text-xs text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 p-2 rounded">
-          {t("ocr_lang_missing_hint")}
+      {needsOcr && ocrLang === "unknown" && sourceLang !== "en" && (
+        <div className="mt-1 text-xs text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-700 p-2 rounded">
+          {t("translation_winrt_lang_warn")}
         </div>
       )}
 
@@ -694,88 +810,212 @@ function TranslationTab({
         <span className="text-sm text-slate-600 dark:text-slate-300 w-6">{config.translation.context_size}</span>
       </Row>
 
-      {/* Local config section */}
-      <div className="mt-6 border-t border-slate-200 dark:border-slate-700/50 pt-4">
-        <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 mb-3">{t("local_section")}</h3>
-        {mode !== "local" && (
-          <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 p-2 rounded mb-3">
-            {t("local_section_hint")}
+      <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-700 dark:bg-slate-800/45">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium text-slate-800 dark:text-slate-100">{t("glossary_section")}</span>
+            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+              {fill(t("glossary_count"), { count: glossaryEntries.length })}
+            </span>
           </div>
-        )}
-
-        <Row label={t("local_backend")}>
-          <select
-            className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1"
-            value={config.local.backend}
-            onChange={(e) =>
-              onChange("local", {
-                ...config.local,
-                backend: e.target.value as LocalBackend,
-              })
-            }
+          <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={glossaryEnabled}
+              onChange={(e) =>
+                onChange("translation", { ...config.translation, glossary_enabled: e.target.checked })
+              }
+            />
+            {t("glossary_enable")}
+          </label>
+        </div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <input
+            ref={glossaryFileRef}
+            type="file"
+            accept=".csv,.json,.txt"
+            className="hidden"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              if (file.size > MAX_GLOSSARY_FILE_BYTES) {
+                setGlossaryError(t("glossary_file_too_large"));
+                return;
+              }
+              try {
+                const raw = await file.text();
+                const parsed = parseGlossaryText(raw);
+                if (parsed.length === 0) {
+                  setGlossaryError(t("glossary_invalid"));
+                  return;
+                }
+                setGlossaryError(null);
+                await onChange("translation", {
+                  ...config.translation,
+                  glossary_enabled: true,
+                  glossary_entries: parsed,
+                });
+              } catch {
+                setGlossaryError(t("glossary_invalid"));
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="rounded bg-slate-200 px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600"
+            onClick={() => glossaryFileRef.current?.click()}
           >
-            <option value="bundled_llama_cpp">{t("local_backend_bundled")}</option>
-            <option value="custom_loopback">{t("local_backend_custom")}</option>
-          </select>
-        </Row>
-
-        {config.local.backend === "bundled_llama_cpp" && (
-          <>
-            <Row label={t("local_model")}>
-              <select
-                className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1"
-                value={config.local.model}
-                onChange={(e) =>
-                  onChange("local", {
-                    ...config.local,
-                    model: e.target.value as LocalModel,
-                  })
-                }
-              >
-                <option value="qwen3_4b">{t("local_model_qwen3_4b")}</option>
-                <option value="qwen3_8b">{t("local_model_qwen3_8b")}</option>
-              </select>
-            </Row>
-            <LocalModelManager model={config.local.model} />
-            <p className="ml-4 mt-2 text-xs text-amber-600 dark:text-amber-300/90">
-              {t("local_resource_note")}
-            </p>
-          </>
-        )}
-
-        {config.local.backend === "custom_loopback" && (
-          <>
-            <Row label={t("local_custom_url")}>
-              <input
-                className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-64"
-                value={config.local.custom_base_url ?? ""}
-                onChange={(e) =>
-                  onChange("local", {
-                    ...config.local,
-                    custom_base_url: e.target.value,
-                  })
-                }
-                placeholder="http://localhost:8080/v1"
-              />
-            </Row>
-            <Row label={t("local_custom_model")}>
-              <input
-                className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-64"
-                value={config.local.custom_model ?? ""}
-                onChange={(e) =>
-                  onChange("local", {
-                    ...config.local,
-                    custom_model: e.target.value,
-                  })
-                }
-                placeholder="my-llama-model"
-              />
-            </Row>
-          </>
-        )}
-
-        <LocalRuntimeStatus backend={config.local.backend} />
+            {t("glossary_import")}
+          </button>
+          <button
+            type="button"
+            className="rounded bg-indigo-100 px-2.5 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/50 dark:text-indigo-200 dark:hover:bg-indigo-900"
+            onClick={() => {
+              setGlossaryError(null);
+              void onChange("translation", {
+                ...config.translation,
+                glossary_enabled: true,
+                glossary_entries: PRESET_GLOSSARIES.suzerain,
+              });
+            }}
+          >
+            {t("glossary_preset_suzerain")}
+          </button>
+          <button
+            type="button"
+            className="rounded bg-indigo-100 px-2.5 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/50 dark:text-indigo-200 dark:hover:bg-indigo-900"
+            onClick={() => {
+              setGlossaryError(null);
+              void onChange("translation", {
+                ...config.translation,
+                glossary_enabled: true,
+                glossary_entries: PRESET_GLOSSARIES.blue_prince,
+              });
+            }}
+          >
+            {t("glossary_preset_blue_prince")}
+          </button>
+          {glossaryEntries.length > 0 && (
+            <button
+              type="button"
+              className="rounded px-2 py-1 text-xs text-rose-600 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/30"
+              onClick={() => {
+                setGlossaryError(null);
+                void onChange("translation", {
+                  ...config.translation,
+                  glossary_enabled: false,
+                  glossary_entries: [],
+                });
+              }}
+            >
+              {t("glossary_clear")}
+            </button>
+          )}
+        </div>
+        {glossaryError && <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-300">{glossaryError}</p>}
       </div>
+
+      {/* Local engine settings only matter, and only show, in Local mode. */}
+      {mode === "local" && (
+        <div className="mt-6 border-t border-slate-200 dark:border-slate-700/50 pt-4">
+          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 mb-3">{t("local_section")}</h3>
+
+          <Row label={t("local_backend")}>
+            <select
+              className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1"
+              value={config.local.backend}
+              onChange={(e) =>
+                onChange("local", {
+                  ...config.local,
+                  backend: e.target.value as LocalBackend,
+                })
+              }
+            >
+              <option value="bundled_llama_cpp">{t("local_backend_bundled")}</option>
+              <option value="custom_loopback">{t("local_backend_custom")}</option>
+            </select>
+          </Row>
+
+          {config.local.backend === "bundled_llama_cpp" && (
+            <>
+              <Row label={t("local_model")}>
+                <select
+                  className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1"
+                  value={config.local.model}
+                  onChange={(e) =>
+                    onChange("local", {
+                      ...config.local,
+                      model: e.target.value as LocalModel,
+                    })
+                  }
+                >
+                  <option value="qwen3_1_7b">{t("local_model_qwen3_1_7b")}</option>
+                  <option value="qwen3_4b">{t("local_model_qwen3_4b")}</option>
+                  <option value="qwen3_8b">{t("local_model_qwen3_8b")}</option>
+                </select>
+              </Row>
+              <Row label={t("local_threads_label")}>
+                <select
+                  aria-label={t("local_threads_label")}
+                  className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1"
+                  value={config.local.threads ? String(config.local.threads) : ""}
+                  onChange={(e) =>
+                    onChange("local", {
+                      ...config.local,
+                      threads: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                >
+                  <option value="">{t("local_threads_auto")}</option>
+                  {[2, 4, 6, 8].map((count) => (
+                    <option key={count} value={count}>
+                      {count}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <LocalModelManager model={config.local.model} region={resolveRegion(config.ui?.region)} />
+              <p className="ml-4 mt-2 text-xs text-slate-500 dark:text-slate-400">
+                {t("local_resource_note")}
+              </p>
+            </>
+          )}
+
+          {config.local.backend === "custom_loopback" && (
+            <>
+              <Row label={t("local_custom_url")}>
+                <input
+                  className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-64"
+                  value={config.local.custom_base_url ?? ""}
+                  onChange={(e) =>
+                    onChange("local", {
+                      ...config.local,
+                      custom_base_url: e.target.value,
+                    })
+                  }
+                  placeholder="http://localhost:8080/v1"
+                />
+              </Row>
+              <Row label={t("local_custom_model")}>
+                <input
+                  className="bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-64"
+                  value={config.local.custom_model ?? ""}
+                  onChange={(e) =>
+                    onChange("local", {
+                      ...config.local,
+                      custom_model: e.target.value,
+                    })
+                  }
+                  placeholder="my-llama-model"
+                />
+              </Row>
+            </>
+          )}
+
+          <LocalRuntimeStatus backend={config.local.backend} />
+        </div>
+      )}
     </div>
   );
 }
@@ -803,7 +1043,7 @@ interface LocalModelProgress {
   error: string | null;
 }
 
-function LocalModelManager({ model }: { model: LocalModel }) {
+function LocalModelManager({ model, region }: { model: LocalModel; region: ResolvedRegion }) {
   const { t } = useLangStore();
   const [status, setStatus] = useState<LocalStatus | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -841,7 +1081,7 @@ function LocalModelManager({ model }: { model: LocalModel }) {
     setProgress(0);
     setError(null);
     try {
-      await invoke("download_local_model", { modelId: model });
+      await invoke("download_local_model", { modelId: model, region });
       await refreshStatus();
     } catch (e) {
       console.error("Local model download failed:", e);
@@ -1079,18 +1319,11 @@ function LocalRuntimeStatus({ backend }: { backend: LocalBackend }) {
   );
 }
 
-type ApiTestResult = {
-  provider: string;
-  model: string;
-  test_type: string;
-  latency_ms: number;
-  output: string;
-};
-
 function imageModelLabel(model: string, t: (key: I18nKeys) => string): string {
   const suffix: Partial<Record<string, I18nKeys>> = {
     "qwen3.6-flash": "api_model_recommended",
     "qwen3.7-plus": "api_model_high_quality",
+    "gemini-3.5-flash-lite": "api_model_recommended",
     "gemini-3.1-flash-lite": "api_model_low_cost",
     "gemini-3.5-flash": "api_model_high_quality",
   };
@@ -1116,16 +1349,33 @@ export function ApiTab({
   const [visionResult, setVisionResult] = useState<ApiTestResult | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
   const [visionError, setVisionError] = useState<string | null>(null);
+  // Image translation is optional, so its card starts as a one-line summary.
+  const [visionOpen, setVisionOpen] = useState(false);
 
+  const region = resolveRegion(config.ui?.region);
+  const autoRegion = resolveRegion("auto");
   const currentProvider = config.api.provider;
   const selectedPreset = presets.find((p) => p.id === currentProvider);
   const isCustomProvider = currentProvider === "custom";
+  const isTrial = currentProvider === TRIAL_PROVIDER_ID;
+  // A trial saved by a build that had one; presets load after the first render.
+  const trialUnavailable = isTrial && presets.length > 0 && !selectedPreset;
   const visionProfile = resolvedVisionProfile(config.api, presets);
   const qualityAvailable = qualityCapability(config.api, presets);
   const separateVision = config.api.vision.mode === "separate";
   const visionPreset = presets.find((p) => p.id === config.api.vision.provider);
   const isCustomVision = config.api.vision.provider === "custom";
   const visionPresets = presets.filter((preset) => preset.supports_vision);
+  const qualityMode = config.translation.mode === "quality";
+  const textKeyMissing = !config.api.api_key.trim();
+  const visionIsTrial = visionProfile.provider === TRIAL_PROVIDER_ID;
+  const visionKeyMissing = visionIsTrial ? !hasTrialToken(config.api) : !visionProfile.apiKey.trim();
+  const visionReady = qualityAvailable && !visionKeyMissing;
+  const visionSummary = fill(t("api_vision_summary"), {
+    service: visionReady
+      ? `${visionProfile.preset?.label ?? t("api_provider_custom_short")} · ${visionProfile.model}`
+      : t("api_vision_not_configured"),
+  });
 
   const handleProviderChange = (providerId: string) => {
     const preset = presets.find((p) => p.id === providerId);
@@ -1167,10 +1417,12 @@ export function ApiTab({
   };
 
   const handleTest = async (kind: "text" | "vision") => {
+    const provider = kind === "text" ? config.api.provider : visionProfile.provider;
     const apiKey = kind === "text" ? config.api.api_key : visionProfile.apiKey;
+    const isTrialTest = provider === TRIAL_PROVIDER_ID && hasTrialToken(config.api);
     const setError = kind === "text" ? setTextError : setVisionError;
     const setResult = kind === "text" ? setTextResult : setVisionResult;
-    if (!apiTestAvailable(isLoading, apiKey)) {
+    if (!isTrialTest && !apiTestAvailable(isLoading, apiKey)) {
       setError(t("api_key_required_visible"));
       return;
     }
@@ -1193,36 +1445,152 @@ export function ApiTab({
   };
 
   const resultLine = (result: ApiTestResult | null, error: string | null) => {
-    if (error) return <p className="mt-2 text-xs text-rose-600 dark:text-rose-300">{`${t("api_test_fail")}：${error}`}</p>;
+    if (error) return <p className="mt-2 text-xs text-rose-600 dark:text-rose-300">{fill(t("api_test_fail"), { reason: error })}</p>;
     if (!result) return null;
     return (
-      <p className="mt-2 text-xs text-emerald-600 dark:text-emerald-400">
-        {`${t("api_test_ok")}：${result.provider} · ${result.model} · ${result.latency_ms}ms — ${result.output}`}
-      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
+          ✓ {fill(t("api_test_ready_badge"), { ms: result.latency_ms })}
+        </span>
+        <span>
+          {fill(t("api_test_ok"), {
+            provider: result.provider,
+            model: result.model,
+            ms: result.latency_ms,
+            output: result.output,
+          })}
+        </span>
+      </div>
     );
   };
 
+  const keyLink = (preset: PresetInfo | undefined) => {
+    const url = preset?.key_url;
+    if (!url) return null;
+    return (
+      <button
+        type="button"
+        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300"
+        onClick={() => void open(url)}
+      >
+        {t("api_get_key")}
+        <ExternalLink size={12} aria-hidden="true" />
+      </button>
+    );
+  };
+
+  const overseasNote = (preset: PresetInfo | undefined) =>
+    needsOverseasNetwork(preset, region) ? (
+      <p className="flex items-start gap-1.5 border-b border-slate-200 py-2 text-xs text-amber-700 dark:border-slate-700/50 dark:text-amber-300">
+        <TriangleAlert size={13} className="mt-px shrink-0" aria-hidden="true" />
+        {t("region_unreachable_note")}
+      </p>
+    ) : null;
+
+  // Say why a test button is greyed out instead of leaving it silent.
+  const missingKeyReason = (missing: boolean) =>
+    !isLoading && missing ? (
+      <span className="text-xs text-slate-500 dark:text-slate-400">{t("api_test_needs_key")}</span>
+    ) : null;
+
+  const unsupportedVision = (
+    <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/25 dark:text-amber-200">
+      <p>{t(isTrial && !separateVision ? "api_vision_trial_unsupported" : "api_vision_unsupported")}</p>
+      <button
+        className="mt-2 font-medium underline"
+        onClick={() => {
+          setVisionOpen(true);
+          onChange("api", { ...config.api, vision: { ...config.api.vision, mode: "separate" } });
+        }}
+      >
+        {t("api_use_separate")}
+      </button>
+    </div>
+  );
+
   const selectClass = "bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-64";
   const inputClass = "bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-64";
+  const keyInputClass = "bg-slate-200 dark:bg-slate-700 text-sm rounded px-2 py-1 w-52";
   const cardClass = "rounded-xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-700 dark:bg-slate-800/45";
+  const clearKeyClass = "rounded px-2 py-1 text-xs text-rose-600 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/30 disabled:opacity-40";
 
   return (
     <div>
-      <SectionTitle>{t("api_section")}</SectionTitle>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold">{t("api_section")}</h2>
+        <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300" title={t("region_hint")}>
+          {t("region_label")}
+          <select
+            className="rounded bg-slate-200 px-2 py-1 text-xs dark:bg-slate-700"
+            value={config.ui?.region ?? "auto"}
+            onChange={(e) => onChange("ui", { ...config.ui, region: e.target.value as UiRegion })}
+          >
+            <option value="auto">{fill(t("region_auto"), { region: t(autoRegion === "cn" ? "region_cn" : "region_intl") })}</option>
+            <option value="cn">{t("region_cn")}</option>
+            <option value="intl">{t("region_intl")}</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/50">
+        <div className="inline-flex rounded-lg bg-slate-200 p-1 dark:bg-slate-700" role="group">
+          <button
+            type="button"
+            className={`rounded-md px-3 py-1 text-xs transition-colors ${
+              !isTrial
+                ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
+                : "text-slate-600 dark:text-slate-300"
+            }`}
+            onClick={() => {
+              if (!isTrial) return;
+              const fallbackPreset =
+                presets.find((p) => p.id !== TRIAL_PROVIDER_ID && (region !== "cn" || p.mainland_reachable)) ??
+                presets.find((p) => p.id !== TRIAL_PROVIDER_ID);
+              if (fallbackPreset) handleProviderChange(fallbackPreset.id);
+            }}
+          >
+            {t("api_mode_byok")}
+          </button>
+          {presets.some((p) => p.id === TRIAL_PROVIDER_ID) && (
+            <button
+              type="button"
+              className={`rounded-md px-3 py-1 text-xs transition-colors ${
+                isTrial
+                  ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
+                  : "text-slate-600 dark:text-slate-300"
+              }`}
+              onClick={() => {
+                if (!isTrial) handleProviderChange(TRIAL_PROVIDER_ID);
+              }}
+            >
+              {t("api_mode_trial")}
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
+          onClick={() => {
+            void openTrialPortal();
+          }}
+        >
+          {t("trial_apply_btn")} ↗
+        </button>
+      </div>
 
       <div className="space-y-4">
         <section className={cardClass} aria-labelledby="api-text-card-title">
-          <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="mb-1">
             <h3 id="api-text-card-title" className="font-semibold text-slate-900 dark:text-slate-100">{t("api_text_card")}</h3>
-            <span className="rounded-full bg-indigo-100 px-2.5 py-1 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">{t("api_text_usage")}</span>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t("api_text_usage")}</p>
           </div>
 
           <Row label={t("api_text_provider")}>
             <select aria-label={t("api_text_provider")} className={selectClass} value={currentProvider} onChange={(e) => handleProviderChange(e.target.value)}>
-              {presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-              <option value="custom">{t("api_provider_custom")}</option>
+              <ProviderOptions groups={groupPresets(presets, region)} t={t} customLabel={t("api_provider_custom")} />
             </select>
           </Row>
+          {overseasNote(selectedPreset)}
 
           {currentProvider === "qwen" && (
             <Row label={t("api_qwen_region")}>
@@ -1233,135 +1601,192 @@ export function ApiTab({
             </Row>
           )}
 
-          <Row label={t("api_key_label")}>
-            <input aria-label={t("api_key_label")} type="password" className={inputClass} value={config.api.api_key} onChange={(e) => onChange("api", { ...config.api, api_key: e.target.value })} placeholder={t("api_key_placeholder")} />
-            <button className="rounded px-2 py-1 text-xs text-rose-600 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/30 disabled:opacity-40" disabled={isLoading || !config.api.api_key} onClick={async () => {
-              if (!confirm(t("api_clear_text_key_confirm"))) return;
-              await clearApiKey("text");
-              setTextResult(null);
-            }}>{t("api_clear_key")}</button>
-          </Row>
-
-          <Row label={t("api_base_url")}>
-            {isCustomProvider ? (
-              <input aria-label={t("api_base_url")} className={inputClass} value={config.api.base_url} onChange={(e) => onChange("api", { ...config.api, base_url: e.target.value })} placeholder="https://api.example.com" />
+          {isTrial ? (
+            trialUnavailable ? (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/25 dark:text-amber-200">
+                {t("error_trial_unavailable")}
+              </p>
             ) : (
-              <span className="max-w-[300px] truncate text-xs text-slate-500 dark:text-slate-400">{resolvePresetBaseUrl(selectedPreset, config.api.qwen_region) || config.api.base_url}</span>
-            )}
-          </Row>
+              <>
+                <Row label={t("api_text_model")}>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">{selectedPreset?.default_text_model}</span>
+                </Row>
+                <TrialSection api={config.api} isLoading={isLoading} />
+              </>
+            )
+          ) : (
+            <>
+              <Row label={t("api_key_label")}>
+                <input aria-label={t("api_key_label")} type="password" className={keyInputClass} value={config.api.api_key} onChange={(e) => onChange("api", { ...config.api, api_key: e.target.value })} placeholder={t("api_key_placeholder")} />
+                {keyLink(selectedPreset)}
+                <button className={clearKeyClass} disabled={isLoading || !config.api.api_key} onClick={async () => {
+                  if (!confirm(t("api_clear_text_key_confirm"))) return;
+                  await clearApiKey("text");
+                  setTextResult(null);
+                }}>{t("api_clear_key")}</button>
+              </Row>
 
-          <Row label={t("api_text_model")}>
-            {selectedPreset?.text_models.length ? (
-              <select aria-label={t("api_text_model")} className={selectClass} value={selectedPreset.text_models.includes(config.api.text_model) ? config.api.text_model : "__custom__"} onChange={(e) => onChange("api", { ...config.api, text_model: e.target.value === "__custom__" ? "" : e.target.value })}>
-                {selectedPreset.text_models.map((model) => <option key={model} value={model}>{model}</option>)}
-                <option value="__custom__">{t("api_provider_custom")}</option>
-              </select>
-            ) : (
-              <input aria-label={t("api_text_model")} className={inputClass} value={config.api.text_model} onChange={(e) => onChange("api", { ...config.api, text_model: e.target.value })} placeholder="model-name" />
-            )}
-          </Row>
-          {selectedPreset && !selectedPreset.text_models.includes(config.api.text_model) && (
-            <Row label=""><input aria-label={`${t("api_text_model")} custom`} className={inputClass} value={config.api.text_model} onChange={(e) => onChange("api", { ...config.api, text_model: e.target.value })} placeholder="model-name" /></Row>
+              <Row label={t("api_base_url")}>
+                {isCustomProvider ? (
+                  <input aria-label={t("api_base_url")} className={inputClass} value={config.api.base_url} onChange={(e) => onChange("api", { ...config.api, base_url: e.target.value })} placeholder="https://api.example.com" />
+                ) : (
+                  <span className="max-w-[300px] truncate text-xs text-slate-500 dark:text-slate-400">{resolvePresetBaseUrl(selectedPreset, config.api.qwen_region) || config.api.base_url}</span>
+                )}
+              </Row>
+
+              <Row label={t("api_text_model")}>
+                {selectedPreset?.text_models.length ? (
+                  <select aria-label={t("api_text_model")} className={selectClass} value={selectedPreset.text_models.includes(config.api.text_model) ? config.api.text_model : "__custom__"} onChange={(e) => onChange("api", { ...config.api, text_model: e.target.value === "__custom__" ? "" : e.target.value })}>
+                    {selectedPreset.text_models.map((model) => <option key={model} value={model}>{model}</option>)}
+                    <option value="__custom__">{t("api_provider_custom")}</option>
+                  </select>
+                ) : (
+                  <input aria-label={t("api_text_model")} className={inputClass} value={config.api.text_model} onChange={(e) => onChange("api", { ...config.api, text_model: e.target.value })} placeholder="model-name" />
+                )}
+              </Row>
+              {selectedPreset && !selectedPreset.text_models.includes(config.api.text_model) && (
+                <Row label=""><input aria-label={`${t("api_text_model")} custom`} className={inputClass} value={config.api.text_model} onChange={(e) => onChange("api", { ...config.api, text_model: e.target.value })} placeholder="model-name" /></Row>
+              )}
+
+              <div className="mt-3 flex items-center gap-3">
+                <button className="rounded bg-brand-indigo px-3 py-1.5 text-sm text-white hover:bg-indigo-600 disabled:opacity-50" onClick={() => void handleTest("text")} disabled={testing !== null || !apiTestAvailable(isLoading, config.api.api_key)}>
+                  {testing === "text" ? t("api_testing_text") : t("api_test_text")}
+                </button>
+                {missingKeyReason(textKeyMissing)}
+              </div>
+              {resultLine(textResult, textError)}
+            </>
           )}
-
-          <button className="mt-3 rounded bg-brand-indigo px-3 py-1.5 text-sm text-white hover:bg-indigo-600 disabled:opacity-50" onClick={() => void handleTest("text")} disabled={testing !== null || !apiTestAvailable(isLoading, config.api.api_key)}>
-            {testing === "text" ? t("api_testing_text") : t("api_test_text")}
-          </button>
-          {resultLine(textResult, textError)}
         </section>
 
         <section className={cardClass} aria-labelledby="api-vision-card-title">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <h3 id="api-vision-card-title" className="font-semibold text-slate-900 dark:text-slate-100">{t("api_vision_card")}</h3>
-            <span className="rounded-full bg-violet-100 px-2.5 py-1 text-[11px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">{t("api_vision_usage")}</span>
-          </div>
-
-          <div className="mb-3 inline-flex rounded-lg bg-slate-200 p-1 dark:bg-slate-700" role="group">
-            {(["follow_text", "separate"] as const).map((mode) => (
-              <button key={mode} className={`rounded-md px-3 py-1.5 text-xs ${config.api.vision.mode === mode ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white" : "text-slate-600 dark:text-slate-300"}`} onClick={() => onChange("api", { ...config.api, vision: { ...config.api.vision, mode } })}>
-                {mode === "follow_text" ? t("api_vision_follow") : t("api_vision_separate")}
-              </button>
-            ))}
-          </div>
-
-          {separateVision ? (
-            <>
-              <Row label={t("api_vision_provider")}>
-                <select aria-label={t("api_vision_provider")} className={selectClass} value={config.api.vision.provider} onChange={(e) => handleVisionProviderChange(e.target.value)}>
-                  {visionPresets.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-                  <option value="custom">{t("api_provider_custom")}</option>
-                </select>
-              </Row>
-              {config.api.vision.provider === "qwen" && (
-                <Row label={t("api_qwen_region")}>
-                  <select aria-label={`${t("api_qwen_region")} vision`} className={selectClass} value={config.api.vision.qwen_region ?? "domestic"} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, qwen_region: e.target.value as "domestic" | "international", base_url: "" } })}>
-                    <option value="domestic">{t("api_qwen_domestic")}</option>
-                    <option value="international">{t("api_qwen_international")}</option>
-                  </select>
-                </Row>
-              )}
-              <Row label={t("api_key_label")}>
-                <input aria-label={t("api_key_label")} type="password" className={inputClass} value={config.api.vision.api_key} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, api_key: e.target.value } })} placeholder={t("api_key_placeholder")} />
-                <button className="rounded px-2 py-1 text-xs text-rose-600 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/30 disabled:opacity-40" disabled={isLoading || !config.api.vision.api_key} onClick={async () => {
-                  if (!confirm(t("api_clear_vision_key_confirm"))) return;
-                  await clearApiKey("vision");
-                  setVisionResult(null);
-                }}>{t("api_clear_key")}</button>
-              </Row>
-              <Row label={t("api_base_url")}>
-                {isCustomVision ? (
-                  <input aria-label={`${t("api_base_url")} vision`} className={inputClass} value={config.api.vision.base_url} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, base_url: e.target.value } })} placeholder="https://api.example.com" />
-                ) : (
-                  <span className="max-w-[300px] truncate text-xs text-slate-500 dark:text-slate-400">{resolvePresetBaseUrl(visionPreset, config.api.vision.qwen_region) || config.api.vision.base_url}</span>
-                )}
-              </Row>
-              <Row label={t("api_vision_model")}>
-                {visionPreset?.vlm_models.length ? (
-                  <select aria-label={t("api_vision_model")} className={selectClass} value={config.api.vision.model} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, model: e.target.value } })}>
-                    {visionPreset.vlm_models.map((model) => <option key={model} value={model}>{imageModelLabel(model, t)}</option>)}
-                  </select>
-                ) : (
-                  <input aria-label={t("api_vision_model")} className={inputClass} value={config.api.vision.model} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, model: e.target.value } })} placeholder={t("api_vision_placeholder")} />
-                )}
-              </Row>
-              {isCustomVision && (
-                <Row label={t("api_custom_vision")}><input type="checkbox" checked={config.api.vision.custom_supports_vision} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, custom_supports_vision: e.target.checked } })} /></Row>
-              )}
-            </>
-          ) : qualityAvailable ? (
-            <Row label={t("api_vision_model")}>
-              {selectedPreset?.vlm_models.length ? (
-                <select aria-label={t("api_vision_model")} className={selectClass} value={visionProfile.model} onChange={(e) => onChange("api", { ...config.api, vlm_model: e.target.value })}>
-                  {selectedPreset.vlm_models.map((model) => <option key={model} value={model}>{imageModelLabel(model, t)}</option>)}
-                </select>
-              ) : (
-                <input aria-label={t("api_vision_model")} className={inputClass} value={config.api.vlm_model} onChange={(e) => onChange("api", { ...config.api, vlm_model: e.target.value })} placeholder={t("api_vision_placeholder")} />
-              )}
-            </Row>
-          ) : (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/25 dark:text-amber-200">
-              <p>{t("api_vision_unsupported")}</p>
-              <button className="mt-2 font-medium underline" onClick={() => onChange("api", { ...config.api, vision: { ...config.api.vision, mode: "separate" } })}>{t("api_use_separate")}</button>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h3 id="api-vision-card-title" className="font-semibold text-slate-900 dark:text-slate-100">{t("api_vision_card")}</h3>
+              <p
+                data-testid="api-vision-summary"
+                className={`mt-0.5 truncate text-xs ${qualityMode && !visionReady ? "text-amber-700 dark:text-amber-300" : "text-slate-500 dark:text-slate-400"}`}
+              >
+                {visionSummary}
+              </p>
             </div>
-          )}
+            <button
+              type="button"
+              aria-expanded={visionOpen}
+              aria-controls="api-vision-details"
+              className="flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-700"
+              onClick={() => setVisionOpen((value) => !value)}
+            >
+              {visionOpen ? t("api_vision_collapse") : t("api_vision_expand")}
+              <ChevronDown size={14} className={`transition-transform ${visionOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+            </button>
+          </div>
 
-          <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{t("api_vision_service_fallback")}</p>
-          {(separateVision || qualityAvailable) && (
-            <>
-              <button className="mt-3 rounded bg-brand-violet px-3 py-1.5 text-sm text-white hover:bg-violet-600 disabled:opacity-50" onClick={() => void handleTest("vision")} disabled={testing !== null || !qualityAvailable || !apiTestAvailable(isLoading, visionProfile.apiKey)}>
-                {testing === "vision" ? t("api_testing_vision") : t("api_test_vision")}
-              </button>
-              {resultLine(visionResult, visionError)}
-            </>
+          {/* Collapsed: the warning only matters when Quality mode depends on it. */}
+          {!visionOpen && qualityMode && !separateVision && !qualityAvailable && unsupportedVision}
+
+          {visionOpen && (
+            <div id="api-vision-details" className="mt-3">
+              <div className="mb-3 inline-flex rounded-lg bg-slate-200 p-1 dark:bg-slate-700" role="group">
+                {(["follow_text", "separate"] as const).map((mode) => (
+                  <button key={mode} className={`rounded-md px-3 py-1.5 text-xs ${config.api.vision.mode === mode ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white" : "text-slate-600 dark:text-slate-300"}`} onClick={() => onChange("api", { ...config.api, vision: { ...config.api.vision, mode } })}>
+                    {mode === "follow_text" ? t("api_vision_follow") : t("api_vision_separate")}
+                  </button>
+                ))}
+              </div>
+
+              {separateVision ? (
+                <>
+                  <Row label={t("api_vision_provider")}>
+                    <select aria-label={t("api_vision_provider")} className={selectClass} value={config.api.vision.provider} onChange={(e) => handleVisionProviderChange(e.target.value)}>
+                      <ProviderOptions groups={groupPresets(visionPresets, region)} t={t} customLabel={t("api_provider_custom")} />
+                    </select>
+                  </Row>
+                  {overseasNote(visionPreset)}
+                  {config.api.vision.provider === "qwen" && (
+                    <Row label={t("api_qwen_region")}>
+                      <select aria-label={`${t("api_qwen_region")} vision`} className={selectClass} value={config.api.vision.qwen_region ?? "domestic"} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, qwen_region: e.target.value as "domestic" | "international", base_url: "" } })}>
+                        <option value="domestic">{t("api_qwen_domestic")}</option>
+                        <option value="international">{t("api_qwen_international")}</option>
+                      </select>
+                    </Row>
+                  )}
+                  <Row label={t("api_key_label")}>
+                    <input aria-label={t("api_key_label")} type="password" className={keyInputClass} value={config.api.vision.api_key} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, api_key: e.target.value } })} placeholder={t("api_key_placeholder")} />
+                    {keyLink(visionPreset)}
+                    <button className={clearKeyClass} disabled={isLoading || !config.api.vision.api_key} onClick={async () => {
+                      if (!confirm(t("api_clear_vision_key_confirm"))) return;
+                      await clearApiKey("vision");
+                      setVisionResult(null);
+                    }}>{t("api_clear_key")}</button>
+                  </Row>
+                  <Row label={t("api_base_url")}>
+                    {isCustomVision ? (
+                      <input aria-label={`${t("api_base_url")} vision`} className={inputClass} value={config.api.vision.base_url} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, base_url: e.target.value } })} placeholder="https://api.example.com" />
+                    ) : (
+                      <span className="max-w-[300px] truncate text-xs text-slate-500 dark:text-slate-400">{resolvePresetBaseUrl(visionPreset, config.api.vision.qwen_region) || config.api.vision.base_url}</span>
+                    )}
+                  </Row>
+                  <Row label={t("api_vision_model")}>
+                    {visionPreset?.vlm_models.length ? (
+                      <select aria-label={t("api_vision_model")} className={selectClass} value={config.api.vision.model} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, model: e.target.value } })}>
+                        {visionPreset.vlm_models.map((model) => <option key={model} value={model}>{imageModelLabel(model, t)}</option>)}
+                      </select>
+                    ) : (
+                      <input aria-label={t("api_vision_model")} className={inputClass} value={config.api.vision.model} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, model: e.target.value } })} placeholder={t("api_vision_placeholder")} />
+                    )}
+                  </Row>
+                  {isCustomVision && (
+                    <Row label={t("api_custom_vision")}><input type="checkbox" checked={config.api.vision.custom_supports_vision} onChange={(e) => onChange("api", { ...config.api, vision: { ...config.api.vision, custom_supports_vision: e.target.checked } })} /></Row>
+                  )}
+                </>
+              ) : qualityAvailable ? (
+                <Row label={t("api_vision_model")}>
+                  {selectedPreset?.vlm_models.length ? (
+                    <select aria-label={t("api_vision_model")} className={selectClass} value={visionProfile.model} onChange={(e) => onChange("api", { ...config.api, vlm_model: e.target.value })}>
+                      {selectedPreset.vlm_models.map((model) => <option key={model} value={model}>{imageModelLabel(model, t)}</option>)}
+                    </select>
+                  ) : (
+                    <input aria-label={t("api_vision_model")} className={inputClass} value={config.api.vlm_model} onChange={(e) => onChange("api", { ...config.api, vlm_model: e.target.value })} placeholder={t("api_vision_placeholder")} />
+                  )}
+                </Row>
+              ) : (
+                unsupportedVision
+              )}
+
+              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{t("api_vision_service_fallback")}</p>
+              {(separateVision || qualityAvailable) && (
+                <>
+                  <div className="mt-3 flex items-center gap-3">
+                    <button
+                      className="rounded bg-brand-violet px-3 py-1.5 text-sm text-white hover:bg-violet-600 disabled:opacity-50"
+                      onClick={() => void handleTest("vision")}
+                      disabled={
+                        testing !== null ||
+                        !qualityAvailable ||
+                        (visionIsTrial
+                          ? isLoading || !hasTrialToken(config.api)
+                          : !apiTestAvailable(isLoading, visionProfile.apiKey))
+                      }
+                    >
+                      {testing === "vision" ? t("api_testing_vision") : t("api_test_vision")}
+                    </button>
+                    {qualityAvailable && missingKeyReason(visionKeyMissing)}
+                  </div>
+                  {resultLine(visionResult, visionError)}
+                </>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <button className="underline" onClick={() => open("https://help.aliyun.com/zh/model-studio/vision-model/")}>{t("api_qwen_docs")}</button>
+                <button className="underline" onClick={() => open("https://ai.google.dev/gemini-api/docs/models")}>{t("api_gemini_docs")}</button>
+              </div>
+            </div>
           )}
         </section>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-        <span>{t("api_key_note")}</span>
-        <button className="underline" onClick={() => open("https://help.aliyun.com/zh/model-studio/vision-model/")}>{t("api_qwen_docs")}</button>
-        <button className="underline" onClick={() => open("https://ai.google.dev/gemini-api/docs/models")}>{t("api_gemini_docs")}</button>
-      </div>
+      <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{t("api_key_note")}</p>
     </div>
   );
 }
@@ -1423,7 +1848,7 @@ function HotkeyCapture({
   );
 }
 
-function AboutTab() {
+export function AboutTab({ trialAvailable }: { trialAvailable: boolean }) {
   const { t } = useLangStore();
   return (
     <div>
@@ -1438,9 +1863,10 @@ function AboutTab() {
               aria-hidden="true"
             />
           </div>
-          <p>
-            <strong className="text-slate-900 dark:text-white">OverlayTrans v3.0.4</strong> — {t("about_description")}
-          </p>
+          <div>
+            <p className="font-semibold text-slate-900 dark:text-white">OverlayTrans v3.1.0</p>
+            <p>{t("about_description")}</p>
+          </div>
         </div>
         <p>{t("about_for")}</p>
         <div className="flex gap-3 flex-wrap">
@@ -1472,6 +1898,7 @@ function AboutTab() {
           <p>{t("about_tech_stack")}</p>
           <p>{t("about_ocr_v3")}</p>
           <p>{t("about_translation_v3")}</p>
+          {trialAvailable && <p>{t("about_trial_model")}</p>}
           <p>{t("about_license")}</p>
         </div>
       </div>

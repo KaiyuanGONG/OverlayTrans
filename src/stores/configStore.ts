@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import { AppConfig, DEFAULT_CONFIG, type ApiKeyScope } from "@/types/config";
+import { AppConfig, DEFAULT_CONFIG, type ApiKeyScope, type TranslationMode } from "@/types/config";
+import type { TrialRedeemResult } from "@/lib/trial";
 
 interface ConfigStore {
   config: AppConfig;
@@ -10,8 +11,12 @@ interface ConfigStore {
   applyConfig: (update: ConfigUpdatedEvent) => void;
   loadConfig: () => Promise<void>;
   updateConfig: (partial: Partial<AppConfig>) => Promise<void>;
+  setLockPassthrough: (locked: boolean) => Promise<void>;
+  setTranslationMode: (mode: TranslationMode) => Promise<void>;
   clearApiKey: (scope: ApiKeyScope) => Promise<void>;
   resetConfig: () => Promise<void>;
+  /** Redeems a free-trial code; rejects with the backend error. */
+  redeemTrial: (code: string) => Promise<TrialRedeemResult>;
 }
 
 export interface ConfigUpdatedEvent {
@@ -106,16 +111,48 @@ export const useConfigStore = create<ConfigStore>((set, get) => ({
 
   updateConfig: async (partial: Partial<AppConfig>) => {
     if (get().isLoading) return;
-    const previous = get().config;
-    const merged = { ...previous, ...partial };
-    set({ config: merged });
+    try {
+      await enqueueConfigMutation(async () => {
+        const current = get().config;
+        const merged = { ...current, ...partial };
+        set({ config: merged });
+        const payload = latestConfigRevision > 0
+          ? { config: merged, expectedRevision: latestConfigRevision }
+          : { config: merged };
+        return invoke<number>("set_config", payload);
+      }, set);
+    } catch (e) {
+      console.error("Failed to save config:", e);
+      set({ error: String(e) });
+    }
+  },
+
+  setLockPassthrough: async (locked: boolean) => {
+    if (get().isLoading) return;
+    const current = get().config;
+    set({ config: { ...current, display: { ...current.display, lock_passthrough: locked } } });
     try {
       await enqueueConfigMutation(
-        () => invoke<number>("set_config", { config: merged }),
+        () => invoke<number>("set_lock_passthrough", { locked }),
         set,
       );
     } catch (e) {
-      console.error("Failed to save config:", e);
+      console.error("Failed to toggle click-through lock:", e);
+      set({ error: String(e) });
+    }
+  },
+
+  setTranslationMode: async (mode: TranslationMode) => {
+    if (get().isLoading) return;
+    const current = get().config;
+    set({ config: { ...current, translation: { ...current.translation, mode } } });
+    try {
+      await enqueueConfigMutation(
+        () => invoke<number>("set_translation_mode", { mode }),
+        set,
+      );
+    } catch (e) {
+      console.error("Failed to switch translation mode:", e);
       set({ error: String(e) });
     }
   },
@@ -147,5 +184,16 @@ export const useConfigStore = create<ConfigStore>((set, get) => ({
       console.error("Failed to reset config:", e);
       set({ error: String(e) });
     }
+  },
+
+  // The backend stores the token, so this runs in the same queue as the
+  // other writes and the store picks the credential up when it reconciles.
+  redeemTrial: async (code: string) => {
+    let redeemed: TrialRedeemResult | undefined;
+    await enqueueConfigMutation(async () => {
+      redeemed = await invoke<TrialRedeemResult>("trial_redeem", { code });
+      return redeemed.revision;
+    }, set);
+    return redeemed as TrialRedeemResult;
   },
 }));

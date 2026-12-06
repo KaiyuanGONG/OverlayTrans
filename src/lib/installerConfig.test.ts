@@ -4,12 +4,13 @@ import config from "../../src-tauri/tauri.conf.json";
 
 describe("NSIS installer configuration", () => {
   it("keeps the version aligned across manifests", () => {
-    expect(config.version).toBe("3.0.4");
-    expect(packageJson.version).toBe("3.0.4");
+    expect(config.version).toBe("3.1.0");
+    expect(packageJson.version).toBe("3.1.0");
   });
 
-  it("packages a versioned shortcut icon without duplicating the finish prompt", () => {
-    expect(config.bundle.resources["icons/icon.ico"]).toBe("OverlayTrans-3.0.4.ico");
+  it("packages a versioned shortcut icon and root MIT license without duplicating finish prompts", () => {
+    expect(config.bundle.resources["icons/icon.ico"]).toBe("OverlayTrans-3.1.0.ico");
+    expect(config.bundle.resources["../LICENSE"]).toBe("LICENSE.txt");
   });
 
   it("relies on the native finish-page desktop shortcut only", () => {

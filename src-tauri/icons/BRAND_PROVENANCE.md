@@ -17,10 +17,10 @@ No machine-specific source path is required to verify or regenerate the committe
 
 ## Asset strategy
 
-- `scripts/generate-icons.mjs` renders the detailed no-hex master onto the platform plate at 1024 px and feeds that PNG to `tauri icon`, which produces the full Android, iOS, ICNS and platform icon set.
+- `scripts/generate-icons.mjs` renders the detailed no-hex master onto the platform plate at 1024 px and feeds that PNG to `tauri icon` in a scratch folder (`src-tauri/target/brand-assets/tauri-icon`). Only the top-level desktop files are copied into this folder. OverlayTrans ships only for Windows, so the `android/` and `ios/` folders that `tauri icon` also writes are discarded.
 - Small raster assets and `StoreLogo.png` are overwritten from the compact no-hex master for legibility.
 - `icon.ico` contains compact 16/24/32/48 px entries and detailed 64/128/256 px entries, ordered largest-first. The 256 px entry stays PNG-compressed; every smaller entry is a classic 32-bit DIB because Windows title bars and NSIS render sub-256 PNG entries clipped, and tauri-codegen embeds the first entry as the runtime window/tray icon.
-- `BRAND_ASSET_MANIFEST.json` pins hashes for ICNS, Android, iOS, Store and ICO outputs from the same generation run.
+- `BRAND_ASSET_MANIFEST.json` pins hashes for the masters and the ICNS, Store and ICO outputs from the same generation run.
 - In-app Onboarding and About surfaces import `src/assets/brand/chameleon-signal.svg`, whose bytes match the detailed master.
 
 ## Platform canvas composition
@@ -37,4 +37,4 @@ node scripts/generate-installer-assets.mjs
 node scripts/validate-brand-assets.mjs
 ```
 
-The validator is non-mutating. It verifies the approved master hashes, key PNG dimensions and transparency, compact Store logo, seven-entry mixed ICO, 24-bit installer BMPs, and the Android/iOS/ICNS manifest.
+The validator is non-mutating. It verifies the approved master hashes, key PNG dimensions and transparency, compact Store logo, seven-entry mixed ICO, 24-bit installer BMPs and the manifest, and fails if `android/` or `ios/` icon folders reappear.

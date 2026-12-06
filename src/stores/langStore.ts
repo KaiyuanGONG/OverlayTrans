@@ -10,6 +10,7 @@
  */
 import { create } from "zustand";
 import { LangCode, getLocale, I18nKeys } from "@/i18n";
+import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 
 const STORAGE_KEY = "overlaytrans_lang";
@@ -42,8 +43,10 @@ export const useLangStore = create<LangStore>((set, get) => ({
       // ignore
     }
     set({ lang, t: (key: I18nKeys) => getLocale(lang)[key] });
+    // Sync tray menu label & persisted UI language preference cleanly.
+    Promise.resolve(invoke("set_ui_language", { lang })).catch(() => {});
     // Broadcast to all other windows so they reflect the new language instantly.
-    void emit(LANG_EVENT, lang).catch(() => {});
+    Promise.resolve(emit(LANG_EVENT, lang)).catch(() => {});
   },
 }));
 

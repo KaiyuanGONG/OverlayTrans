@@ -86,6 +86,15 @@ export function selectProviderConfig(current: ApiConfig, preset: PresetInfo): Ap
   };
 }
 
+/** What test_api_text / test_api_vlm return (commands/translate.rs). */
+export interface ApiTestResult {
+  provider: string;
+  model: string;
+  test_type: string;
+  latency_ms: number;
+  output: string;
+}
+
 export function apiTestAvailable(isLoading: boolean, apiKey: string): boolean {
   return !isLoading && apiKey.trim().length > 0;
 }

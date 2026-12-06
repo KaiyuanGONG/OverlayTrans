@@ -1,6 +1,6 @@
 /** Non-mutating validation for the approved no-hex brand asset set. */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -298,8 +298,18 @@ async function main() {
   );
   const paths = Object.keys(manifest.files);
   assert(paths.some((path) => path.endsWith("icon.icns")), "manifest is missing icon.icns");
-  assert(paths.some((path) => path.includes("/android/")), "manifest is missing Android icons");
-  assert(paths.some((path) => path.includes("/ios/")), "manifest is missing iOS icons");
+  // OverlayTrans ships only for Windows. A plain `tauri icon` run recreates
+  // these folders, so reject them instead of silently shipping stale copies.
+  for (const mobile of ["android", "ios"]) {
+    assert(
+      !paths.some((path) => path.includes(`/${mobile}/`)),
+      `manifest must not list ${mobile} icons`,
+    );
+    assert(
+      !existsSync(resolve(ICONS, mobile)),
+      `src-tauri/icons/${mobile} must not exist; run scripts/generate-icons.mjs instead of tauri icon`,
+    );
+  }
   for (const [relativePath, expectedHash] of Object.entries(manifest.files)) {
     assert(sha256(resolve(ROOT, relativePath)) === expectedHash, `${relativePath} differs from the manifest`);
   }

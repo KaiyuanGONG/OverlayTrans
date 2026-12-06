@@ -11,20 +11,44 @@ import { useTranslationStore } from "@/stores/translationStore";
 import { useLangStore } from "@/stores/langStore";
 import { AppStatus, TranslationResult } from "@/types/translation";
 import { WarningBanner } from "@/components/WarningBanner";
-import { qualityFallbackWarningKey, userFacingErrorKey } from "@/lib/userFacingError";
-import { Settings, X } from "lucide-react";
+import { parseTrialError, qualityFallbackWarningKey, userFacingErrorKey } from "@/lib/userFacingError";
+import { openSettings, settingsTabForError } from "@/lib/settingsNavigation";
+import {
+  openTrialPortal,
+  TRIAL_PROVIDER_ID,
+  trialErrorText,
+  zhipuFreeModelConfig,
+} from "@/lib/trial";
+import { fill, type I18nKeys } from "@/i18n";
+import { Check, CircleAlert, Copy, Lock, LockOpen, Settings, X } from "lucide-react";
+
+const SUBTITLE_SHADOW = "0 1px 2px rgba(0,0,0,0.92), 0 0 8px rgba(0,0,0,0.75)";
+
+// The trial cannot translate for now: used up for today or for good,
+// expired or paused. The notice offers other ways to translate.
+const TRIAL_USED_UP = new Set<I18nKeys>([
+  "error_trial_quota_exhausted",
+  "error_trial_quota_exhausted_plain",
+  "error_trial_budget_exhausted",
+  "error_trial_total_exhausted_plain",
+  "error_trial_token_expired_plain",
+  "error_trial_paused",
+]);
 
 export default function TranslationPanel() {
-  const { config, loadConfig } = useConfigStore();
+  const { config, loadConfig, updateConfig, setLockPassthrough, setTranslationMode } = useConfigStore();
   const { history, currentStatus, lastError, addTranslation, setStatus, streamingText, isStreaming, startStreaming, appendChunk, warning, setWarning, clearWarning } =
     useTranslationStore();
-  const { t } = useLangStore();
+  const { t, lang } = useLangStore();
 
   const [showHistory, setShowHistory] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [copied, setCopied] = useState(false);
   // Sticky error persists until dismissed or next successful translation
   const [stickyError, setStickyError] = useState<string | null>(null);
   const warningKey = warning ? qualityFallbackWarningKey(warning) : null;
+  const errorKey = stickyError ? userFacingErrorKey(stickyError, "translation") : null;
+  const trialError = stickyError ? parseTrialError(stickyError) : null;
 
   useEffect(() => {
     void loadConfig();
@@ -103,6 +127,8 @@ export default function TranslationPanel() {
             translation_engine: ev.payload.translation_engine,
             provider_label: ev.payload.provider_label,
             latency_ms: ev.payload.latency_ms,
+            trial: ev.payload.trial === true,
+            incomplete: ev.payload.incomplete === true,
           },
           ev.payload.generation ?? 0,
         );
@@ -162,6 +188,92 @@ export default function TranslationPanel() {
   }, []);
 
   const latest = history[0];
+  // A retry that is already streaming text wins over the previous error.
+  const showStreaming = isStreaming && !!streamingText;
+  const showError = !!errorKey && !showStreaming;
+  // Free-trial text is labeled as AI translation, while it streams too.
+  const showAiLabel = showStreaming
+    ? config.api.provider === TRIAL_PROVIDER_ID && config.translation.mode === "speed"
+    : !showError && !!latest?.trial;
+  const showIncomplete = !showStreaming && !showError && !!latest?.incomplete;
+
+  const switchToZhipu = async () => {
+    try {
+      const api = await zhipuFreeModelConfig(useConfigStore.getState().config.api);
+      if (api) {
+        await updateConfig({ api });
+        setStickyError(null);
+      }
+    } catch (err) {
+      console.error("Failed to switch to Zhipu GLM:", err);
+    }
+    await openSettings("api").catch((err) => console.error("Failed to open settings:", err));
+  };
+
+  const errorActions = (key: I18nKeys) =>
+    TRIAL_USED_UP.has(key)
+      ? [
+          {
+            label: t("panel_trial_own_key"),
+            onClick: () => {
+              void openSettings("api").catch((err) => console.error("Failed to open settings:", err));
+            },
+          },
+          { label: t("panel_trial_zhipu"), onClick: () => void switchToZhipu() },
+        ]
+      : key === "error_api_key_missing"
+      ? [
+          {
+            label: t("panel_missing_key_cta_api"),
+            onClick: () => {
+              void openSettings("api").catch((err) => console.error("Failed to open settings:", err));
+            },
+          },
+          {
+            label: t("panel_missing_key_cta_trial"),
+            onClick: () => {
+              void openTrialPortal(config.api.trial_url ?? undefined);
+            },
+          },
+        ]
+      : [
+          {
+            label: t("panel_open_settings"),
+            onClick: () => {
+              void openSettings(settingsTabForError(key)).catch((err) =>
+                console.error("Failed to open settings:", err),
+              );
+            },
+          },
+        ];
+
+  const isLocalMode = config.translation.mode === "local";
+  const isQualityMode = config.translation.mode === "quality";
+  const isLockedPassthrough = Boolean(config.display.lock_passthrough);
+  const copyableText = (showStreaming ? streamingText : latest?.translated_text) ?? "";
+
+  const handleToggleMode = () => {
+    if (isLocalMode) {
+      void openSettings("translation").catch((err) => console.error("Failed to open settings:", err));
+      return;
+    }
+    const nextMode = isQualityMode ? "speed" : "quality";
+    void setTranslationMode(nextMode).catch((err) => console.error("Failed to switch translation mode:", err));
+  };
+
+  const handleToggleLock = () => {
+    void setLockPassthrough(!isLockedPassthrough).catch((err) => console.error("Failed to toggle click-through lock:", err));
+  };
+
+  const handleCopy = () => {
+    if (!copyableText.trim()) return;
+    Promise.resolve(navigator.clipboard?.writeText(copyableText))
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
+  };
 
   // Compute background from config
   const bgHue = config.display.bg_hue;
@@ -174,7 +286,7 @@ export default function TranslationPanel() {
 
   return (
     <div
-      className="flex flex-col w-full h-full rounded-lg overflow-hidden"
+      className="group flex flex-col w-full h-full rounded-xl overflow-hidden border border-white/15 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.45)]"
       style={{ background: bgColor }}
       onContextMenu={async (e) => {
         e.preventDefault();
@@ -185,44 +297,96 @@ export default function TranslationPanel() {
         }
       }}
     >
-      {/* Drag handle / top bar */}
+      {/* Drag handle / top bar (remains clickable when passthrough lock is on) */}
       <div
-        className="flex items-center justify-between px-2 py-0.5 shrink-0 cursor-move"
+        className="flex items-center justify-between px-2 py-1 min-h-[30px] shrink-0 cursor-move border-b border-white/10"
         style={{ background: topBarColor }}
         onMouseDown={handleDrag}
       >
-        <span className="text-white/40 text-xs select-none">OverlayTrans</span>
+        <span className="text-white/70 text-xs font-medium tracking-wide select-none">OverlayTrans</span>
         <div className="flex gap-1 items-center">
           <StatusDot status={currentStatus} />
+          <button
+            data-testid="panel-mode-toggle"
+            className={`text-[11px] px-1.5 py-0.5 rounded transition-colors ${
+              isLocalMode
+                ? "bg-emerald-500/80 text-white hover:bg-emerald-500"
+                : isQualityMode
+                ? "bg-violet-500/80 text-white hover:bg-violet-500"
+                : "text-white/75 hover:text-white hover:bg-white/10"
+            }`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleMode();
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            title={isLocalMode ? t("panel_mode_local_title") : t("panel_mode_toggle_title")}
+          >
+            {isLocalMode ? t("panel_mode_local") : isQualityMode ? t("panel_mode_quality") : t("panel_mode_speed")}
+          </button>
+          <button
+            className="text-white/70 hover:text-white hover:bg-white/10 p-0.5 rounded disabled:opacity-35"
+            disabled={!copyableText.trim()}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCopy();
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            aria-label={copied ? t("panel_copied") : t("panel_copy")}
+            title={copied ? t("panel_copied") : t("panel_copy")}
+          >
+            {copied ? <Check size={12} className="text-emerald-300" aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          </button>
+          <button
+            data-testid="panel-lock-toggle"
+            className={`p-0.5 rounded transition-colors ${
+              isLockedPassthrough
+                ? "bg-amber-400/25 text-amber-200 hover:bg-amber-400/35"
+                : "text-white/70 hover:text-white hover:bg-white/10"
+            }`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleLock();
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            aria-pressed={isLockedPassthrough}
+            aria-label={isLockedPassthrough ? t("panel_unlock_passthrough") : t("panel_lock_passthrough")}
+            title={isLockedPassthrough ? t("panel_unlock_passthrough") : t("panel_lock_passthrough")}
+          >
+            {isLockedPassthrough ? <Lock size={12} aria-hidden="true" /> : <LockOpen size={12} aria-hidden="true" />}
+          </button>
           {/* Source text toggle — feat 1 */}
           <button
-            className={`text-xs px-1 rounded transition-colors ${
-              showSource ? "text-white/70 bg-white/10" : "text-white/30 hover:text-white/60"
+            className={`text-xs px-1.5 rounded transition-colors ${
+              showSource ? "text-white bg-white/20" : "text-white/75 hover:text-white hover:bg-white/10"
             }`}
             onClick={(e) => { e.stopPropagation(); setShowSource((v) => !v); }}
             onMouseDown={(e) => e.stopPropagation()}
+            aria-pressed={showSource}
             title={t("panel_show_source")}
           >
             {t("panel_show_source")}
           </button>
           <button
-            className="text-white/40 hover:text-white/80 text-xs"
+            className="text-white/70 hover:text-white text-xs"
             onClick={async (e) => {
               e.stopPropagation();
               await invoke("show_settings_window");
             }}
             onMouseDown={(e) => e.stopPropagation()}
+            aria-label={t("panel_settings")}
             title={t("panel_settings")}
           >
             <Settings size={12} aria-hidden="true" />
           </button>
           <button
-            className="text-white/40 hover:text-white/80 text-xs"
+            className="text-white/70 hover:text-white text-xs"
             onClick={async (e) => {
               e.stopPropagation();
               await invoke("hide_main_windows");
             }}
             onMouseDown={(e) => e.stopPropagation()}
+            aria-label={t("panel_hide")}
             title={t("panel_hide")}
           >
             <X size={12} aria-hidden="true" />
@@ -245,20 +409,29 @@ export default function TranslationPanel() {
           </div>
         )}
 
-        {/* Current translation — show streaming text if active, otherwise show latest result */}
-        {(isStreaming && streamingText) ? (
+        {/* Body: streaming text, else the last error, else the latest result. */}
+        {showStreaming ? (
           <p
             className="selectable leading-snug shrink-0"
             style={{
               color: fontColor,
               fontSize: `${fontSize}px`,
               fontFamily,
-              lineHeight: "1.4",
+              lineHeight: "1.42",
+              textShadow: SUBTITLE_SHADOW,
             }}
           >
             {streamingText}
             <span className="inline-block w-0.5 h-4 ml-0.5 bg-current animate-pulse align-text-bottom" />
           </p>
+        ) : showError && errorKey ? (
+          <ErrorNotice
+            message={trialErrorText(errorKey, lang, trialError, config.api.trial)}
+            detail={trialError?.requestId ? fill(t("panel_request_id"), { id: trialError.requestId }) : null}
+            actions={errorActions(errorKey)}
+            dismissLabel={t("panel_error_dismiss")}
+            onDismiss={() => setStickyError(null)}
+          />
         ) : latest ? (
           <p
             className="selectable leading-snug shrink-0"
@@ -266,22 +439,31 @@ export default function TranslationPanel() {
               color: fontColor,
               fontSize: `${fontSize}px`,
               fontFamily,
-              lineHeight: "1.4",
+              lineHeight: "1.42",
+              textShadow: SUBTITLE_SHADOW,
             }}
           >
             {latest.translated_text}
           </p>
         ) : null}
 
+        {(showAiLabel || showIncomplete) && (
+          <div className="mt-1 flex shrink-0 gap-1.5 select-none">
+            {showAiLabel && <span className={aiBadgeClass}>{t("panel_ai_label")}</span>}
+            {showIncomplete && <span className={incompleteBadgeClass}>{t("panel_incomplete")}</span>}
+          </div>
+        )}
+
         {/* Source text (feat 1) */}
-        {showSource && latest?.source_text && (
+        {showSource && !showError && latest?.source_text && (
           <p
             className="selectable mt-1 shrink-0"
             style={{
-              color: "rgba(255,255,255,0.35)",
+              color: "rgba(255,255,255,0.72)",
               fontSize: `${Math.max(11, fontSize - 4)}px`,
               fontFamily,
               lineHeight: "1.35",
+              textShadow: SUBTITLE_SHADOW,
             }}
           >
             {latest.source_text}
@@ -289,8 +471,8 @@ export default function TranslationPanel() {
         )}
 
         {!latest && currentStatus === "idle" && (
-          <p className="text-white/20 text-sm select-none shrink-0">
-            {t("panel_idle")}
+          <p className="text-white/60 text-sm select-none shrink-0">
+            {fill(t("panel_idle"), { hotkey: config.trigger.hotkey || "F8" })}
           </p>
         )}
 
@@ -300,20 +482,27 @@ export default function TranslationPanel() {
             {history.slice(1).map((entry) => (
               <p
                 key={entry.id}
-                className="selectable text-white/50"
+                className="selectable text-white/65"
                 style={{ fontSize: `${Math.max(12, fontSize - 4)}px`, fontFamily }}
               >
                 {entry.translated_text}
+                {entry.trial && <span className={`${aiBadgeClass} ml-1.5 align-middle`}>{t("panel_ai_label")}</span>}
+                {entry.incomplete && (
+                  <span className={`${incompleteBadgeClass} ml-1 align-middle`}>{t("panel_incomplete")}</span>
+                )}
               </p>
             ))}
           </div>
         )}
       </div>
 
-      {/* Bottom bar: engine badge + history toggle (feat 5) */}
+      {/* Bottom bar: technical details on hover + history toggle (feat 5) */}
       <div className="px-2 pb-1 flex items-center justify-between shrink-0">
         {latest ? (
-          <span className="text-white/25 text-xs">
+          <span
+            data-testid="panel-tech-info"
+            className="text-white/75 text-xs opacity-0 transition-opacity group-hover:opacity-100"
+          >
             {latest.translation_engine === "quality"
               ? `VLM · ${(latest.provider_label && latest.provider_label.trim()) || "Qwen"}`
               : latest.translation_engine === "local"
@@ -326,29 +515,15 @@ export default function TranslationPanel() {
         )}
         {history.length > 1 && (
           <button
-            className="text-white/25 hover:text-white/50 text-xs transition-colors select-none"
+            className="text-white/75 hover:text-white text-xs transition-colors select-none"
             onClick={() => setShowHistory((v) => !v)}
             onMouseDown={(e) => e.stopPropagation()}
+            aria-expanded={showHistory}
           >
             {showHistory ? t("panel_history_hide") : t("panel_history_show")}
           </button>
         )}
       </div>
-
-      {/* Persistent dismissible error bar (feat 8) */}
-      {stickyError && (
-        <div className="flex items-start gap-1 px-2 pb-1.5 shrink-0">
-          <p className="text-rose-400 text-xs flex-1 leading-snug">{t(userFacingErrorKey(stickyError, "translation"))}</p>
-          <button
-            className="text-rose-400/60 hover:text-rose-300 text-xs shrink-0 leading-none mt-0.5"
-            onClick={() => setStickyError(null)}
-            onMouseDown={(e) => e.stopPropagation()}
-            title={t("panel_error_dismiss")}
-          >
-            {t("panel_error_dismiss")}
-          </button>
-        </div>
-      )}
 
       {/* Sticky warning bar — not cleared by done/idle */}
       {warning && (
@@ -358,6 +533,65 @@ export default function TranslationPanel() {
           onDismiss={clearWarning}
         />
       )}
+    </div>
+  );
+}
+
+const badgeBase = "rounded px-1.5 py-0.5 text-[11px] leading-none";
+const aiBadgeClass = `${badgeBase} bg-white/15 text-white/80`;
+const incompleteBadgeClass = `${badgeBase} bg-amber-400/20 text-amber-100`;
+
+/**
+ * The last error, shown in the panel body where the translation would be:
+ * readable over any game, with the ways out next to it (the first one is the
+ * main one). It stays until it is dismissed or the next translation succeeds.
+ */
+function ErrorNotice({
+  message,
+  detail,
+  actions,
+  dismissLabel,
+  onDismiss,
+}: {
+  message: string;
+  /** A secondary line, such as the request ID to quote in a report. */
+  detail?: string | null;
+  actions: { label: string; onClick: () => void }[];
+  dismissLabel: string;
+  onDismiss: () => void;
+}) {
+  return (
+    <div role="alert" className="shrink-0 rounded-md border border-rose-300/40 bg-slate-950/80 px-3 py-2">
+      <div className="flex items-start gap-2">
+        <CircleAlert size={16} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
+        <p className="selectable flex-1 text-[15px] leading-snug text-white">{message}</p>
+        <button
+          className="shrink-0 rounded p-0.5 text-white/70 hover:bg-white/10 hover:text-white"
+          onClick={onDismiss}
+          onMouseDown={(e) => e.stopPropagation()}
+          aria-label={dismissLabel}
+          title={dismissLabel}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+      {detail && <p className="selectable ml-6 mt-1 text-xs text-white/60">{detail}</p>}
+      <div className="ml-6 mt-1.5 flex flex-wrap gap-1.5">
+        {actions.map((action, index) => (
+          <button
+            key={action.label}
+            className={
+              index === 0
+                ? "rounded bg-white px-2.5 py-1 text-xs font-medium text-slate-900 hover:bg-rose-50"
+                : "rounded bg-white/15 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/25"
+            }
+            onClick={action.onClick}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

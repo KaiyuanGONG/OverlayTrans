@@ -26,16 +26,53 @@ beforeEach(() => {
 });
 
 describe("Config Store", () => {
-  it("default config has version 3", () => {
-    expect(DEFAULT_CONFIG.version).toBe(3);
+  it("redeems a trial code in the write queue and picks up the stored credential", async () => {
+    const redeemed: AppConfig = {
+      ...DEFAULT_CONFIG,
+      api: { ...DEFAULT_CONFIG.api, provider: "trial", trial: { token: "otk_x", token_id: "t_1" } },
+    };
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "trial_redeem") return { token_id: "t_1", daily_limit: 300, revision: testRevision + 1 };
+      if (cmd === "get_config") return redeemed;
+      return null;
+    });
+
+    const result = await useConfigStore.getState().redeemTrial("OT-AAAA");
+
+    expect(result).toEqual({ token_id: "t_1", daily_limit: 300, revision: testRevision + 1 });
+    expect(invokeMock).toHaveBeenCalledWith("trial_redeem", { code: "OT-AAAA" });
+    expect(useConfigStore.getState().config.api.trial?.token_id).toBe("t_1");
+  });
+
+  it("hands a refused trial code back to the caller", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "trial_redeem") throw "Trial error invalid_code (HTTP 400)";
+      if (cmd === "get_config") return DEFAULT_CONFIG;
+      return null;
+    });
+
+    await expect(useConfigStore.getState().redeemTrial("OT-0000")).rejects.toBe(
+      "Trial error invalid_code (HTTP 400)",
+    );
+    expect(useConfigStore.getState().config).toEqual(DEFAULT_CONFIG);
+  });
+
+  it("default config has version 4", () => {
+    expect(DEFAULT_CONFIG.version).toBe(4);
+  });
+
+  it("default capture frame is cyan, matching the Rust default", () => {
+    expect(DEFAULT_CONFIG.capture_region.border_hue).toBe(188);
+    expect(DEFAULT_CONFIG.capture_region.border_opacity).toBe(100);
+    expect(DEFAULT_CONFIG.capture_region.show_border).toBe(true);
   });
 
   it("default config uses deepseek provider", () => {
     expect(DEFAULT_CONFIG.api.provider).toBe("deepseek");
   });
 
-  it("default config uses deepseek-v4-flash model", () => {
-    expect(DEFAULT_CONFIG.api.text_model).toBe("deepseek-v4-flash");
+  it("default config uses deepseek-flash model", () => {
+    expect(DEFAULT_CONFIG.api.text_model).toBe("deepseek-flash");
   });
 
   it("default config has speed mode", () => {
@@ -316,10 +353,12 @@ describe("Provider wire IDs", () => {
   const validProviderIds = [
     "deepseek",
     "qwen",
+    "zhipu",
     "gemini",
     "groq",
     "openai",
     "custom",
+    "trial",
   ];
 
   it("all provider IDs are valid snake_case or single word", () => {

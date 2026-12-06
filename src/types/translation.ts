@@ -15,6 +15,10 @@ export interface TranslationEntry {
   translation_engine: string;
   provider_label: string;
   latency_ms: number;
+  /** Translated by the free trial: labeled as AI translation. */
+  trial?: boolean;
+  /** The trial stream stopped early; the text is the part that arrived. */
+  incomplete?: boolean;
 }
 
 export interface TranslationResult {
@@ -25,4 +29,8 @@ export interface TranslationResult {
   provider_label: string;
   latency_ms: number;
   generation: number;
+  /** Sent (true) only for free-trial translations. */
+  trial?: boolean;
+  /** Sent (true) only when a trial stream stopped early. */
+  incomplete?: boolean;
 }

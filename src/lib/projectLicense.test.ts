@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import license from "../../LICENSE?raw";
-import readme from "../../README.md?raw";
-import readmeZhCn from "../../README.zh-CN.md?raw";
+import readmeEn from "../../README.en.md?raw";
+import readmeZh from "../../README.md?raw";
 import trademarks from "../../TRADEMARKS.md?raw";
 
 const canonicalMitLicense = `MIT License
@@ -35,7 +35,7 @@ describe("project license policy", () => {
   it("keeps brand restrictions in the dedicated policy and links it from both READMEs", () => {
     expect(trademarks).toContain("The MIT License does not grant permission");
     expect(trademarks).toContain("Brand assets are © 2026 Kaiyuan GONG. All rights reserved.");
-    expect(readme).toContain("[Trademark and Brand Policy](TRADEMARKS.md)");
-    expect(readmeZhCn).toContain("[商标与品牌政策](TRADEMARKS.md)");
+    expect(readmeEn).toContain("[Trademark and Brand Policy](TRADEMARKS.md)");
+    expect(readmeZh).toContain("[商标与品牌政策](TRADEMARKS.md)");
   });
 });
