@@ -409,6 +409,13 @@ describe("API tab: free trial", () => {
     ]);
   });
 
+  it("hides the trial application controls in a build without a gateway", () => {
+    render(<ApiTab config={configWith({ region: "cn" })} onChange={vi.fn()} presets={presets} isLoading={false} />);
+    expect(screen.queryByRole("button", { name: /免费申请 7 天体验/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: zh.api_mode_trial })).toBeNull();
+    expect(screen.getByLabelText("API Key")).toBeInTheDocument();
+  });
+
   it("names the trial in the UI language", () => {
     useLangStore.getState().setLang("en");
     render(<ApiTab config={configWith({ region: "intl" })} onChange={vi.fn()} presets={[trialPreset, ...presets]} isLoading={false} />);
@@ -676,8 +683,9 @@ describe("About tab", () => {
 
     const onChange = vi.fn();
     rerender(<ApiTab config={configWith({ region: "cn" })} onChange={onChange} presets={[trialPreset, ...presets]} isLoading={false} />);
+    invokeMock.mockResolvedValueOnce({ available: true, apply_url: "https://trial.example.com/ot/#apply" });
     fireEvent.click(screen.getByRole("button", { name: /免费申请 7 天体验/ }));
-    await waitFor(() => expect(openMock).toHaveBeenCalledWith("https://try.meetgloss.com/ot/#apply"));
+    await waitFor(() => expect(openMock).toHaveBeenCalledWith("https://trial.example.com/ot/#apply"));
     fireEvent.click(screen.getByRole("button", { name: zh.api_mode_trial }));
     expect(onChange).toHaveBeenCalledWith("api", expect.objectContaining({ provider: "trial" }));
   });

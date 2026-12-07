@@ -51,11 +51,13 @@ pub struct ConfigStateSnapshot {
 
 #[tauri::command]
 pub async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
+    state.wait_for_initial_config().await;
     Ok(state.config.lock().await.clone())
 }
 
 #[tauri::command]
 pub async fn get_config_state(state: State<'_, AppState>) -> Result<ConfigStateSnapshot, String> {
+    state.wait_for_initial_config().await;
     let _update_guard = state.config_update_mutex.lock().await;
     let config = state.config.lock().await.clone();
     let revision = state.current_config_revision();

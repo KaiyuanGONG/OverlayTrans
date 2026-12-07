@@ -135,7 +135,7 @@ export function TrialSection({ api, isLoading }: { api: ApiConfig; isLoading: bo
           type="button"
           className="inline-flex shrink-0 items-center gap-1 rounded bg-brand-indigo px-2.5 py-1 font-medium text-white hover:bg-indigo-600"
           onClick={() => {
-            void openTrialPortal(api.trial_url ?? undefined);
+            void openTrialPortal();
           }}
         >
           {t("trial_apply_btn")}

@@ -27,7 +27,7 @@ fn check_trial_url() {
         return;
     }
     if let Err(problem) = trial_url_problem(url) {
-        panic!("OVERLAYTRANS_TRIAL_URL {problem}: {url:?}");
+        panic!("OVERLAYTRANS_TRIAL_URL {problem}");
     }
 }
 

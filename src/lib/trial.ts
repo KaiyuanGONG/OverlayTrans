@@ -1,7 +1,7 @@
 /**
  * Free trial: translation through the author's gateway after redeeming a
  * code. Builds without a gateway report it unavailable, and then the trial
- * appears nowhere. The gateway address never reaches the frontend.
+ * appears nowhere. The application link comes from the configured backend.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
@@ -11,8 +11,6 @@ import type { TrialErrorDetails } from "@/lib/userFacingError";
 import type { ApiConfig, PresetInfo } from "@/types/config";
 
 export const TRIAL_PROVIDER_ID = "trial";
-export const DEFAULT_TRIAL_URL = "https://try.meetgloss.com/ot";
-export const DEFAULT_APPLY_URL = `${DEFAULT_TRIAL_URL}/#apply`;
 
 /** Sent by the backend with the allowance each trial translation reports. */
 export const TRIAL_USAGE_EVENT = "trial-usage";
@@ -57,7 +55,7 @@ export type TrialEnd = "expired" | "used_up";
 
 export interface TrialInfo {
   available: boolean;
-  apply_url: string;
+  apply_url: string | null;
 }
 
 /** Extract an invite code from a raw code or a gateway #invite=/ ?invite= link. */
@@ -75,44 +73,30 @@ export function extractInviteCode(input: string): string {
   return trimmed;
 }
 
-/** Validate an external trial portal URL, allowing HTTPS URLs only. */
-export function safeApplyUrl(url: string | undefined, configuredTrialUrl?: string): string {
+/** Validate the HTTPS application link reported by the backend. */
+export function safeApplyUrl(url: string | null | undefined): string | null {
   const trimmed = url?.trim() ?? "";
-  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return DEFAULT_APPLY_URL;
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:") return DEFAULT_APPLY_URL;
-    const allowedOrigins = new Set<string>([new URL(DEFAULT_APPLY_URL).origin]);
-    if (configuredTrialUrl?.trim()) {
-      try {
-        const configured = new URL(configuredTrialUrl.trim());
-        if (configured.protocol === "https:") {
-          allowedOrigins.add(configured.origin);
-        }
-      } catch {
-        // Ignore malformed custom trial URL override.
-      }
-    }
-    return allowedOrigins.has(parsed.origin) ? trimmed : DEFAULT_APPLY_URL;
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) return parsed.href;
   } catch {
-    return DEFAULT_APPLY_URL;
+    // Invalid portal links are unavailable.
   }
+  return null;
 }
 
 /** Gateway availability and trial application URL. Never rejects. */
-export async function fetchTrialInfo(configuredTrialUrl?: string): Promise<TrialInfo> {
+async function fetchTrialInfo(): Promise<TrialInfo> {
   try {
-    const info = await invoke<{ available?: boolean; apply_url?: string }>("trial_info");
-    if (info && typeof info.available === "boolean") {
-      return {
-        available: info.available,
-        apply_url: safeApplyUrl(info.apply_url, configuredTrialUrl),
-      };
+    const info = await invoke<{ available?: boolean; apply_url?: string | null }>("trial_info");
+    if (info?.available === true) {
+      return { available: true, apply_url: safeApplyUrl(info.apply_url) };
     }
   } catch {
     // Fallback to unavailable when invoked outside Tauri or mocked.
   }
-  return { available: false, apply_url: DEFAULT_APPLY_URL };
+  return { available: false, apply_url: null };
 }
 
 /** Whether this build offers the free trial. Never rejects. */
@@ -120,10 +104,12 @@ export async function fetchTrialAvailable(): Promise<boolean> {
   return (await fetchTrialInfo()).available;
 }
 
-/** Open the official 7-day free trial portal (HTTPS only). Never rejects. */
-export async function openTrialPortal(configuredTrialUrl?: string): Promise<void> {
-  const info = await fetchTrialInfo(configuredTrialUrl);
-  await Promise.resolve(open(safeApplyUrl(info.apply_url, configuredTrialUrl))).catch(() => {});
+/** Opens the configured trial portal when this build offers one. Never rejects. */
+export async function openTrialPortal(): Promise<void> {
+  const info = await fetchTrialInfo();
+  if (info.apply_url) {
+    await Promise.resolve(open(info.apply_url)).catch(() => {});
+  }
 }
 
 /** Asks the gateway once; translations then report through TRIAL_USAGE_EVENT. */

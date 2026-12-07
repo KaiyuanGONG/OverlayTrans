@@ -2014,7 +2014,7 @@ mod tests {
         };
         let mut api = ApiConfig {
             provider: RemoteProviderId::Trial,
-            trial_url: Some("https://try.meetgloss.com/ot".to_string()),
+            trial_url: Some("https://trial.example.com/ot".to_string()),
             trial: Some(credential.clone()),
             ..ApiConfig::default()
         };
@@ -2024,13 +2024,13 @@ mod tests {
         assert_eq!(followed.trial.as_ref(), Some(&credential));
         assert_eq!(
             followed.trial_url.as_deref(),
-            Some("https://try.meetgloss.com/ot")
+            Some("https://trial.example.com/ot")
         );
         let vision_api = followed.to_api_config();
         assert_eq!(vision_api.trial.as_ref(), Some(&credential));
         assert_eq!(
             vision_api.trial_url.as_deref(),
-            Some("https://try.meetgloss.com/ot")
+            Some("https://trial.example.com/ot")
         );
 
         api.trial.as_mut().unwrap().supports_vision = Some(false);

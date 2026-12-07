@@ -11,7 +11,7 @@
 
 <p align="center">
   给没有中文的游戏、视觉小说和外语视频实时加上中文翻译（支持双向互译）。<br>
-  框住字幕按 <code>F8</code> 或开启自动采样，原句下方或旁边流式浮现译文；支持免费体验、自带 Key 与完全离线本地运行。
+  框住字幕按 <code>F8</code> 或开启自动采样，原句下方或旁边流式浮现译文；支持自备 API Key 与完全离线本地运行。
 </p>
 
 <p align="center">
@@ -19,12 +19,6 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-download-dark-zh.svg">
       <img alt="下载 Windows 版" src="docs/assets/cta-download-light-zh.svg" height="36">
-    </picture>
-  </a>
-  <a href="https://try.meetgloss.com/ot/#apply">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-trial-dark-zh.svg">
-      <img alt="免费申请 7 天体验" src="docs/assets/cta-trial-light-zh.svg" height="36">
     </picture>
   </a>
   <a href="#实测延迟与服务商">
@@ -53,7 +47,7 @@
 ## 为什么选择 OverlayTrans
 
 - **不改游戏文件、不挂钩子**：直接识别画面文字或截取字幕区域图像，适用于 **Steam 无边框窗口游戏**、经典老作、视觉小说与浏览器外语视频。
-- **开箱 30 秒可用，三种路线随心切**：默认自备 API Key（BYOK）；没有 Key 时可在引导页、设置页或空状态页一键进入 **[7 天免费体验](https://try.meetgloss.com/ot/#apply)**（支持大陆优化 Qwen3.6-Flash 与海外直连 Gemini/OpenAI 双路线）；注重隐私或纯离线则一键下载 **`Qwen3 1.7B / 4B / 8B`** 在本机 `127.0.0.1` 推理。
+- **开箱 30 秒可用**：使用自备 API Key（BYOK），或下载 **Qwen3 1.7B / 4B / 8B** 在本机 `127.0.0.1` 离线推理。
 - **为推剧情和打游戏优化的悬浮交互**：悬浮工具栏内置一键切换 **Speed ↔ Quality**、**一键复制当前译文**、**鼠标穿透锁定**（防止误拖误点），以及按词动态匹配的 **轻量游戏术语表**（未命中零额外 token）。
 - **低延迟底层链路**：Windows GDI 原生 BGRA 采集直通 WinRT `SoftwareBitmap`、按语言标签缓存 `OcrEngine` 实例、Auto 模式 180 ms 自适应二次确认防抖、以及客户端启动/切服务商异步连接池预热。
 
@@ -61,10 +55,10 @@
 
 ## 30 秒上手
 
-1. **安装运行**：从 [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) 下载 `OverlayTrans_3.1.1_x64-setup.exe`（NSIS 安装器）或 `OverlayTrans_3.1.1_x64_en-US.msi`（MSI 安装包）并启动。
+1. **安装运行**：从 [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) 下载 `OverlayTrans_3.1.2_x64-setup.exe`（NSIS 安装器）或 `OverlayTrans_3.1.2_x64_en-US.msi`（MSI 安装包）并启动。
 2. **三选一配置翻译服务**（首次启动引导 4 步完成）：
    - **自备 API Key（默认推荐）**：填入自己的 DeepSeek、通义千问、智谱 GLM、Gemini、OpenAI、Groq 或兼容接口 Key；在 **智谱 GLM** 中甚至提供免费文本与视觉模型。
-   - **还没有 API Key？免费申请 7 天体验**：点击应用内显眼的 **「免费申请 7 天体验 ↗」** 按钮（或访问 [try.meetgloss.com/ot/#apply](https://try.meetgloss.com/ot/#apply)），填写邮箱与使用场景即可收到含兑换码的邮件；也可直接将完整邀请链接（`#invite=...`）或短兑换码粘贴进设置页兑换。
+   - **可选试用**：公开安装包默认关闭试用。使用构建时显式配置了试用网关的版本，可在引导页或 **设置 → API** 兑换邀请码。
    - **完全离线（本地模式）**：到 **设置 → 翻译引擎** 一键下载 **`Qwen3-1.7B`（约 1.28 GB，极速轻量）**、**`Qwen3-4B`（约 2.5 GB，默认平衡）** 或 **`Qwen3-8B`（约 5.03 GB，更高准确度）**，由内置 `llama.cpp` 仅在 `127.0.0.1` 运行。
 3. **框住字幕开始翻译**：把半透明取景框拖到游戏台词/字幕上方，按 `F8` 单次翻译，或点采集框上的 **手动 → 自动** 实现翻页即译。需要看花体信件、地图标注或竖排日文时，直接在取景框或译文面板标题栏切换 **Quality** 模式。
 
@@ -131,7 +125,7 @@
 
 | 服务商预设 | 大陆直连 | 默认文本型号（Speed） | 视觉型号（Quality） | 2026-12-06 实测延迟（中位数） / 备注 |
 |---|---|---|---|---|
-| **免费试用（7 天体验）** | ✓ 双轨 | `trial-auto` | `trial-auto`（已开启） | 海外 `gemini-3.5-flash-lite`（备 OpenAI/OR）· 大陆阿里百炼 `qwen/qwen3.6-flash` |
+| **免费试用（需显式配置构建）** | ✓ 双轨 | `trial-auto` | `trial-auto`（已开启） | 海外 `gemini-3.5-flash-lite`（备 OpenAI/OR）· 大陆阿里百炼 `qwen/qwen3.6-flash` |
 | **DeepSeek** | ✓ | `deepseek-flash` | 需独立配视觉（或用智谱/Qwen） | 官方推荐极速主力（同时保留 `deepseek-v4-pro`） |
 | **Qwen（通义千问）** | ✓ | `qwen3.6-flash` | `qwen3.6-flash` / `qwen3.6-plus` | 阿里云百炼国内/国际端点；OpenRouter Alibaba Int. 实测 Text **548 / 974 ms**（$0.017/千句）、VLM **1299 / 1516 ms** |
 | **Zhipu GLM（智谱）** | ✓ | `glm-4-flash-250414` / `glm-4.7-flash` | `glm-4.6v-flash` | 免费层提供文本与看图模型；OpenRouter 测 `glm-4.7-flash` Text **428 / 887 ms** |

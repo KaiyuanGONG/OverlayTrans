@@ -11,7 +11,7 @@
 
 <p align="center">
   Real-time overlay translation for unlocalized Windows games, visual novels, and foreign videos.<br>
-  Frame subtitles cleanly, press <code>F8</code> or switch to Auto, and read streaming translations in an unobtrusive overlay — via 7-day Free Trial, your own API key, or 100% offline Local AI.
+  Frame subtitles cleanly, press <code>F8</code> or switch to Auto, and read streaming translations in an unobtrusive overlay — with your own API key or a fully offline local model.
 </p>
 
 <p align="center">
@@ -19,12 +19,6 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-download-dark-en.svg">
       <img alt="Download Windows" src="docs/assets/cta-download-light-en.svg" height="36">
-    </picture>
-  </a>
-  <a href="https://try.meetgloss.com/ot/#apply">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cta-trial-dark-en.svg">
-      <img alt="Free 7-day trial" src="docs/assets/cta-trial-light-en.svg" height="36">
     </picture>
   </a>
   <a href="#benchmarks--provider-presets">
@@ -53,7 +47,7 @@
 ## Why OverlayTrans
 
 - **Zero hooking, zero game-file edits**: Reads on-screen text directly or sends cropped regions to multimodal vision models. Works out of the box across borderless Windows games, classic titles, visual novels, and browser videos.
-- **30-second start across three paths**: Keep **BYOK (Bring Your Own Key)** as the default; apply with one click for a **[Free 7-day Trial](https://try.meetgloss.com/ot/#apply)** (dual-route Direct Overseas & Mainland-optimized relays with both text and vision); or run **`Qwen3 1.7B / 4B / 8B`** strictly offline on `127.0.0.1`.
+- **Quick setup**. Bring your own API key, or run **Qwen3 1.7B / 4B / 8B** offline on `127.0.0.1`.
 - **Built for real gameplay**: Toggle **Speed ↔ Quality** right from the capture viewfinder or translation bar, copy the latest line in one click, lock **mouse click-through** so you never misclick subtitles mid-battle, and pin proper nouns with a zero-overhead **per-game Glossary**.
 - **Engineered for low latency**: Native Windows GDI BGRA capture to WinRT `SoftwareBitmap`, language-cached `OcrEngine` handles, adaptive 180 ms Auto re-confirm debounce, and async connection-pool warm-up on startup and provider changes.
 
@@ -61,10 +55,10 @@
 
 ## 30-Second Quick Start
 
-1. **Install**: Grab `OverlayTrans_3.1.1_x64-setup.exe` (NSIS installer) or `OverlayTrans_3.1.1_x64_en-US.msi` (MSI installer) from [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest).
+1. **Install**: Grab `OverlayTrans_3.1.2_x64-setup.exe` (NSIS installer) or `OverlayTrans_3.1.2_x64_en-US.msi` (MSI installer) from [GitHub Releases](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest).
 2. **Pick your translation engine** (guided in 4 steps on first launch):
    - **Bring Your Own Key (Default)**: Use your own key with DeepSeek, Qwen, Zhipu GLM, Gemini, OpenAI, Groq, or any OpenAI-compatible endpoint (Zhipu offers free text & vision tiers).
-   - **No key yet? Free 7-day Trial**: Click **Apply for 7-day free trial ↗** inside onboarding, Settings → API, or the empty overlay state (or visit [try.meetgloss.com/ot/#apply](https://try.meetgloss.com/ot/#apply)), or paste an `#invite=` link / short code directly into Settings.
+   - **Optional trial**. Public installers ship with the trial disabled. Builds with an explicitly configured trial gateway can redeem invite codes in onboarding or **Settings → API**.
    - **100% Offline Local Mode**: Download **`Qwen3-1.7B` (~1.28 GB ultra-fast)**, **`Qwen3-4B` (~2.5 GB balanced default)**, or **`Qwen3-8B` (~5.03 GB higher accuracy)** from Settings → Translation and run offline via bundled `llama.cpp`.
 3. **Frame & play**: Drag the translucent viewfinder over subtitles and hit `F8` (or toggle **Manual → Auto** on the top pill for hands-free line detection). Hit **Quality** whenever stylized letters, newspapers, or vertical Japanese text appear.
 

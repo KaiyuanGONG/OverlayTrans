@@ -16,10 +16,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Built-in default HTTPS gateway address for the 7-day free trial.
-/// Can be overridden via `api.trial_url` or `OVERLAYTRANS_TRIAL_URL`.
-pub const DEFAULT_TRIAL_URL: &str = "https://try.meetgloss.com/ot";
-
 /// Gateway base URL from the build environment.
 const TRIAL_URL: Option<&str> = option_env!("OVERLAYTRANS_TRIAL_URL");
 
@@ -84,35 +80,26 @@ const REQUEST_BUG_CODES: &[&str] = &[
     "request_too_large",
 ];
 
-/// Resolve gateway base URL: custom config override -> runtime env ->
-/// compile-time env -> built-in default HTTPS gateway (`DEFAULT_TRIAL_URL`).
+/// The gateway compiled into this build, if an address was supplied.
 pub fn base_url() -> Option<String> {
-    if let Ok(runtime) = std::env::var("OVERLAYTRANS_TRIAL_URL") {
-        if let Ok(url) = normalize_base_url(&runtime) {
-            return Some(url);
-        }
-    }
-    static COMPILED: OnceLock<String> = OnceLock::new();
-    let url = COMPILED.get_or_init(|| {
-        TRIAL_URL
-            .and_then(|raw| normalize_base_url(raw).ok())
-            .unwrap_or_else(|| DEFAULT_TRIAL_URL.to_string())
-    });
-    Some(url.clone())
+    static COMPILED: OnceLock<Option<String>> = OnceLock::new();
+    COMPILED
+        .get_or_init(|| TRIAL_URL.and_then(|raw| normalize_base_url(raw).ok()))
+        .clone()
 }
 
 pub fn base_url_for_config(api: &crate::models::config::ApiConfig) -> Option<String> {
-    if let Some(custom) = api.trial_url.as_deref() {
-        if let Ok(url) = normalize_base_url(custom) {
-            return Some(url);
-        }
-    }
-    base_url()
+    let compiled = base_url()?;
+    Some(
+        api.trial_url
+            .as_deref()
+            .and_then(|custom| normalize_base_url(custom).ok())
+            .unwrap_or(compiled),
+    )
 }
 
-pub fn apply_url_for_config(api: &crate::models::config::ApiConfig) -> String {
-    let base = base_url_for_config(api).unwrap_or_else(|| DEFAULT_TRIAL_URL.to_string());
-    format!("{base}/#apply")
+pub fn apply_url_for_config(api: &crate::models::config::ApiConfig) -> Option<String> {
+    base_url_for_config(api).map(|base| format!("{base}/#apply"))
 }
 
 /// Accept either a raw code (`OT-XXXX-...`) or a full invite URL containing
@@ -721,25 +708,18 @@ mod tests {
 
     #[test]
     fn availability_follows_the_build_environment() {
-        assert!(is_available());
-        let resolved = base_url().expect("built-in or env trial URL should be present");
-        assert!(!resolved.ends_with('/'));
-        if let Some(configured) =
-            option_env!("OVERLAYTRANS_TRIAL_URL").filter(|u| !u.trim().is_empty())
-        {
-            assert_eq!(resolved, normalize_base_url(configured).unwrap());
-        } else if std::env::var("OVERLAYTRANS_TRIAL_URL").is_err() {
-            assert_eq!(resolved, DEFAULT_TRIAL_URL);
-        }
+        let compiled = TRIAL_URL.and_then(|url| normalize_base_url(url).ok());
+        assert_eq!(base_url(), compiled);
+        assert_eq!(is_available(), compiled.is_some());
 
         let custom = crate::models::config::ApiConfig {
             trial_url: Some("https://custom-gateway.example/ot/".to_string()),
             ..Default::default()
         };
-        assert_eq!(
-            base_url_for_config(&custom).as_deref(),
-            Some("https://custom-gateway.example/ot")
-        );
+        let expected = compiled
+            .as_ref()
+            .map(|_| "https://custom-gateway.example/ot");
+        assert_eq!(base_url_for_config(&custom).as_deref(), expected);
     }
 
     #[test]
@@ -1380,11 +1360,11 @@ mod tests {
             "OT-ABCD-EFGH-1234"
         );
         assert_eq!(
-            extract_invite_code("https://try.meetgloss.com/ot/#invite=OT-ABCD-EFGH-1234"),
+            extract_invite_code("https://trial.example.com/ot/#invite=OT-ABCD-EFGH-1234"),
             "OT-ABCD-EFGH-1234"
         );
         assert_eq!(
-            extract_invite_code("https://try.meetgloss.com/ot/?invite=OT-9999-8888"),
+            extract_invite_code("https://trial.example.com/ot/?invite=OT-9999-8888"),
             "OT-9999-8888"
         );
     }

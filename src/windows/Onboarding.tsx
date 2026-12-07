@@ -150,7 +150,7 @@ export default function Onboarding() {
     }
   }, [keyIsSaved, presets, providerId]);
 
-  const canKeep = hasExistingSetup(config);
+  const canKeep = hasExistingSetup(config, !!trialPreset);
   const kind: SetupKind =
     (setupKind === "unchanged" && !canKeep) || (setupKind === "trial" && !trialPreset) ? "key" : setupKind;
   const groups = groupPresets(keyPresets, region);

@@ -91,6 +91,7 @@ pub fn run() {
                 state.load_config().await.unwrap_or_else(|e| {
                     log::warn!("Failed to load config, using defaults: {e}");
                 });
+                state.finish_initial_config_load();
                 let cfg = state.config.lock().await.clone();
                 (crate::models::config::onboarding_needed(&cfg), cfg)
             });

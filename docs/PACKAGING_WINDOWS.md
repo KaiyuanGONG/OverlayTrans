@@ -141,7 +141,7 @@ npx.cmd tauri bundle --bundles msi,nsis
 
 ### 免费试用（可选）
 
-只有构建时设置了 `OVERLAYTRANS_TRIAL_URL`，安装包里才有“免费试用”这个服务商。没设置时（开源仓库默认构建、Fork 后自己构建）界面上不出现免费试用，程序里也没有网关地址。
+只有构建时设置了 `OVERLAYTRANS_TRIAL_URL`，安装包才启用免费试用。公开安装包默认关闭试用，界面不显示申请和兑换入口，安装包也不包含网关地址。运行时环境变量和已保存的 `api.trial_url` 无法启用关闭试用的构建。已启用试用的构建仍可使用有效的 `api.trial_url` 覆盖网关。
 
 ```powershell
 $env:OVERLAYTRANS_TRIAL_URL = "https://trial.example.com"

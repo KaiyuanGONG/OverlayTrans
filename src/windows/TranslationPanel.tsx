@@ -14,6 +14,7 @@ import { WarningBanner } from "@/components/WarningBanner";
 import { parseTrialError, qualityFallbackWarningKey, userFacingErrorKey } from "@/lib/userFacingError";
 import { openSettings, settingsTabForError } from "@/lib/settingsNavigation";
 import {
+  fetchTrialAvailable,
   openTrialPortal,
   TRIAL_PROVIDER_ID,
   trialErrorText,
@@ -44,6 +45,7 @@ export default function TranslationPanel() {
   const [showHistory, setShowHistory] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [trialAvailable, setTrialAvailable] = useState(false);
   // Sticky error persists until dismissed or next successful translation
   const [stickyError, setStickyError] = useState<string | null>(null);
   const warningKey = warning ? qualityFallbackWarningKey(warning) : null;
@@ -52,6 +54,7 @@ export default function TranslationPanel() {
 
   useEffect(() => {
     void loadConfig();
+    void fetchTrialAvailable().then(setTrialAvailable);
   }, []);
 
   // Track sticky error
@@ -229,12 +232,12 @@ export default function TranslationPanel() {
               void openSettings("api").catch((err) => console.error("Failed to open settings:", err));
             },
           },
-          {
+          ...(trialAvailable ? [{
             label: t("panel_missing_key_cta_trial"),
             onClick: () => {
-              void openTrialPortal(config.api.trial_url ?? undefined);
+              void openTrialPortal();
             },
-          },
+          }] : []),
         ]
       : [
           {

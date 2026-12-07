@@ -20,13 +20,14 @@ export interface KeyDraft {
  * True when the saved config can already translate (an API key or Local
  * mode), so a replayed guide offers to keep it instead of starting over.
  */
-export function hasExistingSetup(config: AppConfig): boolean {
+export function hasExistingSetup(config: AppConfig, trialOffered = true): boolean {
   if (config.translation.mode === "local") return true;
-  if (config.api.api_key.trim()) return true;
-  if (config.api.provider === "trial" && config.api.trial?.token?.trim()) return true;
+  if (config.api.provider !== "trial" && config.api.api_key.trim()) return true;
+  if (trialOffered && config.api.provider === "trial" && config.api.trial?.token?.trim()) return true;
   return (
     config.translation.mode === "quality" &&
     config.api.vision.mode === "separate" &&
+    config.api.vision.provider !== "trial" &&
     config.api.vision.api_key.trim() !== ""
   );
 }

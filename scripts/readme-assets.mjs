@@ -671,7 +671,7 @@ function tauriMockScript({ label, lang, theme, tab, withTrialToken }) {
           if (cmd === "set_config") return Promise.resolve(2);
           if (cmd === "get_presets") return Promise.resolve(${JSON.stringify(presets)});
           if (cmd === "check_ocr_language") return Promise.resolve(true);
-          if (cmd === "trial_info") return Promise.resolve({ available: true, apply_url: "https://try.meetgloss.com/ot/#apply" });
+          if (cmd === "trial_info") return Promise.resolve({ available: true, apply_url: "https://trial.example.com/ot/#apply" });
           if (cmd === "trial_usage") {
             return Promise.resolve({
               daily_limit: 300,

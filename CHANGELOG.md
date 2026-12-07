@@ -8,6 +8,25 @@ English.
 
 ## [Unreleased]
 
+## [3.1.2] - 2026-12-08
+
+### Changed
+
+- 手动与自动模式共用采集、OCR 和翻译流程。OCR、截图预览和图像翻译共享像素数据，预览按需编码。
+  Manual and automatic capture share the OCR and translation pipeline. OCR, screenshot preview and image translation share frame data, and preview encoding runs on demand.
+- 本地翻译复用 loopback HTTP 连接池，在线与本地翻译共用 SSE 解析。设置页按标签拆分。
+  Local translation reuses a loopback HTTP connection pool, online and local translation share SSE parsing, and the settings implementation is split by tab.
+- 配置使用 v4 格式，继续支持从 v3 升级。v1 和 v2 配置的自动迁移已移除。
+  Config files use the v4 schema and still upgrade from v3. Automatic migration from v1 and v2 has been removed.
+
+- 公开构建默认关闭试用。需要试用的分发包可在构建时显式配置网关地址。
+  Public builds have trials disabled by default. Distributors can opt in by supplying a gateway URL at build time.
+
+### Fixed
+
+- 启动时，悬浮窗等到已保存的配置加载后再显示翻译和触发模式。
+  Overlay windows wait for saved settings before displaying translation and trigger modes.
+
 ## [3.1.1] - 2026-12-06
 
 ### Fixed

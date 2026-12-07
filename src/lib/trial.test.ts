@@ -8,7 +8,6 @@ import { open } from "@tauri-apps/plugin-shell";
 import { getLocale } from "@/i18n";
 import {
   applyQuota,
-  DEFAULT_APPLY_URL,
   extractInviteCode,
   formatCount,
   formatTrialDate,
@@ -186,24 +185,33 @@ describe("free trial error text", () => {
 describe("extractInviteCode", () => {
   it("extracts raw codes and #invite= URLs", () => {
     expect(extractInviteCode("  OT-ABCD-EFGH-1234  ")).toBe("OT-ABCD-EFGH-1234");
-    expect(extractInviteCode("https://try.meetgloss.com/ot/#invite=OT-ABCD-EFGH-1234")).toBe("OT-ABCD-EFGH-1234");
-    expect(extractInviteCode("https://try.meetgloss.com/ot/?invite=OT-1111-2222")).toBe("OT-1111-2222");
+    expect(extractInviteCode("https://trial.example.com/ot/#invite=OT-ABCD-EFGH-1234")).toBe("OT-ABCD-EFGH-1234");
+    expect(extractInviteCode("https://trial.example.com/ot/?invite=OT-1111-2222")).toBe("OT-1111-2222");
   });
 });
 
 describe("safeApplyUrl and openTrialPortal", () => {
-  it("restricts apply URLs to official https origin unless explicitly configured", async () => {
-    expect(safeApplyUrl("https://try.meetgloss.com/ot/#apply")).toBe("https://try.meetgloss.com/ot/#apply");
-    expect(safeApplyUrl("https://evil.example.com/ot/#apply")).toBe(DEFAULT_APPLY_URL);
-    expect(safeApplyUrl("https://custom.example.com/ot/#apply", "https://custom.example.com/ot")).toBe(
-      "https://custom.example.com/ot/#apply",
-    );
-    expect(safeApplyUrl("file:///C:/Windows/win.ini")).toBe(DEFAULT_APPLY_URL);
-    expect(safeApplyUrl("javascript:alert(1)")).toBe(DEFAULT_APPLY_URL);
-    expect(safeApplyUrl("http://127.0.0.1:4388/ot")).toBe(DEFAULT_APPLY_URL);
+  it("does not open a trial portal when the build is disabled", async () => {
+    vi.mocked(open).mockClear();
+    vi.mocked(invoke).mockResolvedValueOnce({ available: false, apply_url: "https://trial.example.com/#apply" });
+    await openTrialPortal();
+    expect(vi.mocked(open)).not.toHaveBeenCalled();
+  });
+
+  it("opens a valid HTTPS application link reported by an enabled build", async () => {
+    const portal = "https://trial.example.com/custom/#apply";
+    expect(safeApplyUrl(portal)).toBe(portal);
+    expect(safeApplyUrl("file:///C:/Windows/win.ini")).toBeNull();
+    expect(safeApplyUrl("javascript:alert(1)")).toBeNull();
+    expect(safeApplyUrl("http://trial.example.com/#apply")).toBeNull();
+    expect(safeApplyUrl("https://user:password@trial.example.com/#apply")).toBeNull();
 
     vi.mocked(invoke).mockResolvedValueOnce({ available: true, apply_url: "file:///C:/Windows/System32/cmd.exe" });
     await openTrialPortal();
-    expect(vi.mocked(open)).toHaveBeenLastCalledWith(DEFAULT_APPLY_URL);
+    expect(vi.mocked(open)).not.toHaveBeenCalled();
+
+    vi.mocked(invoke).mockResolvedValueOnce({ available: true, apply_url: portal });
+    await openTrialPortal();
+    expect(vi.mocked(open)).toHaveBeenLastCalledWith(portal);
   });
 });

@@ -26,7 +26,7 @@ export function AboutTab({ trialAvailable }: { trialAvailable: boolean }) {
             />
           </div>
           <div>
-            <p className="font-semibold text-slate-900 dark:text-white">OverlayTrans v3.1.1</p>
+            <p className="font-semibold text-slate-900 dark:text-white">OverlayTrans v3.1.2</p>
             <p>{t("about_description")}</p>
           </div>
         </div>

@@ -20,7 +20,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::Emitter;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{watch, Mutex, Notify};
 
 /// Most recent captured frame, converted to PNG lazily on preview request.
 pub type ScreenshotData = Arc<crate::services::screen_capture::CapturedFrame>;
@@ -40,6 +40,8 @@ pub struct ConfigUpdatedPayload {
 /// Shared application state managed by Tauri.
 pub struct AppState {
     pub config: Arc<Mutex<AppConfig>>,
+    // Tauri creates webviews before setup finishes reading the saved config.
+    initial_config_ready: watch::Sender<bool>,
     /// Serializes complete config mutations (memory + disk + emitted state).
     /// Frontend writes carry full snapshots, so overlapping commands must not
     /// complete out of order or write the same config file concurrently.
@@ -76,6 +78,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             config: Arc::new(Mutex::new(AppConfig::default())),
+            initial_config_ready: watch::Sender::new(false),
             config_update_mutex: Arc::new(Mutex::new(())),
             config_revision: Arc::new(AtomicU64::new(0)),
             context: Arc::new(Mutex::new(Vec::new())),
@@ -103,6 +106,18 @@ impl AppState {
 
     pub fn next_config_revision(&self) -> u64 {
         self.config_revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn finish_initial_config_load(&self) {
+        self.initial_config_ready.send_replace(true);
+    }
+
+    pub async fn wait_for_initial_config(&self) {
+        let _ = self
+            .initial_config_ready
+            .subscribe()
+            .wait_for(|ready| *ready)
+            .await;
     }
 
     /// Load config from the standard app data directory.

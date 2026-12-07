@@ -220,6 +220,7 @@ fn same_endpoint(left: &str, right: &str) -> bool {
     left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
 }
 
+#[cfg(test)]
 fn resolve_credentials_with_overrides(
     api_config: &ApiConfig,
     local_overrides: Option<&LocalApiOverrides>,
@@ -1228,6 +1229,8 @@ type TrialQuotaReport = Box<dyn Fn(TrialQuota) + Send + Sync>;
 pub struct OnlineTranslator {
     client: reqwest::Client,
     on_trial_quota: Option<TrialQuotaReport>,
+    #[cfg(test)]
+    trial_test_gateway: Option<String>,
 }
 
 impl OnlineTranslator {
@@ -1235,6 +1238,8 @@ impl OnlineTranslator {
         Self {
             client: get_http_client().clone(),
             on_trial_quota: None,
+            #[cfg(test)]
+            trial_test_gateway: None,
         }
     }
 
@@ -1255,15 +1260,27 @@ impl OnlineTranslator {
     /// Local overrides are bound to a specific provider to prevent
     /// cross-provider key leakage (e.g. DeepSeek key → Qwen endpoint).
     fn resolve_credentials(&self, api_config: &ApiConfig) -> Result<ResolvedCredentials> {
-        resolve_credentials_with_overrides(api_config, get_local_api_overrides().as_ref())
+        self.resolve_model_credentials(api_config, ModelPurpose::Text)
     }
 
     fn resolve_vlm_credentials(&self, api_config: &ApiConfig) -> Result<ResolvedCredentials> {
-        resolve_credentials_for_model(
-            api_config,
-            get_local_api_overrides().as_ref(),
-            ModelPurpose::Vision,
-        )
+        self.resolve_model_credentials(api_config, ModelPurpose::Vision)
+    }
+
+    fn resolve_model_credentials(
+        &self,
+        api_config: &ApiConfig,
+        purpose: ModelPurpose,
+    ) -> Result<ResolvedCredentials> {
+        #[cfg(test)]
+        if let Some(base) = self
+            .trial_test_gateway
+            .as_ref()
+            .filter(|_| api_config.provider == ProviderId::Trial)
+        {
+            return resolve_trial_credentials_at(api_config, Some(base.clone()), purpose);
+        }
+        resolve_credentials_for_model(api_config, get_local_api_overrides().as_ref(), purpose)
     }
 
     /// Non-streaming translation (used by explicit text tests and fallbacks).
@@ -4158,6 +4175,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = trial_api_config();
         config.base_url = format!("http://{}", listener.local_addr().unwrap());
+        config.trial_url = Some(config.base_url.clone());
         let error = OnlineTranslator::new()
             .translate_with_cache_and_glossary(
                 "Press any key to continue",
@@ -4631,9 +4649,9 @@ mod tests {
     async fn trial_vlm_translation_streams_over_gateway() {
         let (base_url, requests, server) =
             spawn_gateway(vec![sse_reply(gateway_sse(&["信件内容译文"], "stop"))]).await;
-        let (translator, quotas) = quota_recorder();
-        let mut api = trial_api_config();
-        api.trial_url = Some(base_url.clone());
+        let (mut translator, quotas) = quota_recorder();
+        translator.trial_test_gateway = Some(base_url);
+        let api = trial_api_config();
 
         let (result, latency) = translator
             .translate_vlm_with_cache_mime(
@@ -4680,9 +4698,9 @@ mod tests {
             "stop",
         ))])
         .await;
-        let (translator, _quotas) = quota_recorder();
-        let mut api = trial_api_config();
-        api.trial_url = Some(base_url);
+        let (mut translator, _quotas) = quota_recorder();
+        translator.trial_test_gateway = Some(base_url);
+        let api = trial_api_config();
 
         let appendix = "Glossary: Agnolia -> 阿格诺利亚";
         let (result, _) = translator

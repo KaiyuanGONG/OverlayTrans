@@ -23,7 +23,7 @@ const MAX_PAUSE: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Debug, Clone, Serialize)]
 pub struct TrialInfo {
     pub available: bool,
-    pub apply_url: String,
+    pub apply_url: Option<String>,
 }
 
 /// Whether this build offers the free trial + application page URL.
@@ -561,9 +561,11 @@ mod tests {
     async fn trial_info_matches_the_build() {
         let info = TrialInfo {
             available: trial::is_available(),
-            apply_url: format!("{}/#apply", trial::base_url().unwrap_or_default()),
+            apply_url: trial::apply_url_for_config(&crate::models::config::ApiConfig::default()),
         };
-        assert!(info.available);
-        assert!(info.apply_url.ends_with("/#apply"));
+        assert_eq!(info.available, info.apply_url.is_some());
+        if let Some(apply_url) = info.apply_url {
+            assert!(apply_url.ends_with("/#apply"));
+        }
     }
 }

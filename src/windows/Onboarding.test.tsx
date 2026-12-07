@@ -413,7 +413,7 @@ describe("Onboarding free trial", () => {
     let redeemedCfg = savedConfig;
     backend({
       get_presets: () => [trialPreset, ...presets],
-      trial_info: () => ({ available: true, apply_url: "https://try.meetgloss.com/ot/#apply" }),
+      trial_info: () => ({ available: true, apply_url: "https://trial.example.com/ot/#apply" }),
       trial_redeem: (args?: { code?: string }) => {
         expect(args).toEqual({ code: "OT-INVITE-9999" });
         redeemedCfg = {
@@ -432,11 +432,11 @@ describe("Onboarding free trial", () => {
     await goToSetup();
 
     fireEvent.click(screen.getByRole("button", { name: /免费申请 7 天体验/ }));
-    await waitFor(() => expect(openMock).toHaveBeenCalledWith("https://try.meetgloss.com/ot/#apply"));
+    await waitFor(() => expect(openMock).toHaveBeenCalledWith("https://trial.example.com/ot/#apply"));
 
     fireEvent.click(screen.getByRole("button", { name: /粘贴邀请链接或兑换码/ }));
     fireEvent.change(screen.getByLabelText("兑换码"), {
-      target: { value: "https://try.meetgloss.com/ot/#invite=OT-INVITE-9999" },
+      target: { value: "https://trial.example.com/ot/#invite=OT-INVITE-9999" },
     });
     fireEvent.click(screen.getByLabelText(/我已阅读并同意/));
     fireEvent.click(screen.getByRole("button", { name: "兑换" }));

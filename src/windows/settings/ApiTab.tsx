@@ -61,8 +61,9 @@ export function ApiTab({
   const selectedPreset = presets.find((p) => p.id === currentProvider);
   const isCustomProvider = currentProvider === "custom";
   const isTrial = currentProvider === TRIAL_PROVIDER_ID;
+  const trialOffered = presets.some((preset) => preset.id === TRIAL_PROVIDER_ID);
   // A trial saved by a build that had one; presets load after the first render.
-  const trialUnavailable = isTrial && presets.length > 0 && !selectedPreset;
+  const trialUnavailable = isTrial && presets.length > 0 && !trialOffered;
   const visionProfile = resolvedVisionProfile(config.api, presets);
   const qualityAvailable = qualityCapability(config.api, presets);
   const separateVision = config.api.vision.mode === "separate";
@@ -235,51 +236,55 @@ export function ApiTab({
         </label>
       </div>
 
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/50">
-        <div className="inline-flex rounded-lg bg-slate-200 p-1 dark:bg-slate-700" role="group">
-          <button
-            type="button"
-            className={`rounded-md px-3 py-1 text-xs transition-colors ${
-              !isTrial
-                ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
-                : "text-slate-600 dark:text-slate-300"
-            }`}
-            onClick={() => {
-              if (!isTrial) return;
-              const fallbackPreset =
-                presets.find((p) => p.id !== TRIAL_PROVIDER_ID && (region !== "cn" || p.mainland_reachable)) ??
-                presets.find((p) => p.id !== TRIAL_PROVIDER_ID);
-              if (fallbackPreset) handleProviderChange(fallbackPreset.id);
-            }}
-          >
-            {t("api_mode_byok")}
-          </button>
-          {presets.some((p) => p.id === TRIAL_PROVIDER_ID) && (
+      {(trialOffered || isTrial) && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/50">
+          <div className="inline-flex rounded-lg bg-slate-200 p-1 dark:bg-slate-700" role="group">
             <button
               type="button"
               className={`rounded-md px-3 py-1 text-xs transition-colors ${
-                isTrial
+                !isTrial
                   ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
                   : "text-slate-600 dark:text-slate-300"
               }`}
               onClick={() => {
-                if (!isTrial) handleProviderChange(TRIAL_PROVIDER_ID);
+                if (!isTrial) return;
+                const fallbackPreset =
+                  presets.find((p) => p.id !== TRIAL_PROVIDER_ID && (region !== "cn" || p.mainland_reachable)) ??
+                  presets.find((p) => p.id !== TRIAL_PROVIDER_ID);
+                if (fallbackPreset) handleProviderChange(fallbackPreset.id);
               }}
             >
-              {t("api_mode_trial")}
+              {t("api_mode_byok")}
+            </button>
+            {trialOffered && (
+              <button
+                type="button"
+                className={`rounded-md px-3 py-1 text-xs transition-colors ${
+                  isTrial
+                    ? "bg-white font-medium text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+                onClick={() => {
+                  if (!isTrial) handleProviderChange(TRIAL_PROVIDER_ID);
+                }}
+              >
+                {t("api_mode_trial")}
+              </button>
+            )}
+          </div>
+          {trialOffered && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
+              onClick={() => {
+                void openTrialPortal();
+              }}
+            >
+              {t("trial_apply_btn")} ↗
             </button>
           )}
         </div>
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
-          onClick={() => {
-            void openTrialPortal();
-          }}
-        >
-          {t("trial_apply_btn")} ↗
-        </button>
-      </div>
+      )}
 
       <div className="space-y-4">
         <section className={cardClass} aria-labelledby="api-text-card-title">
@@ -305,10 +310,12 @@ export function ApiTab({
           )}
 
           {isTrial ? (
-            trialUnavailable ? (
-              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/25 dark:text-amber-200">
-                {t("error_trial_unavailable")}
-              </p>
+            !trialOffered ? (
+              trialUnavailable && (
+                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/25 dark:text-amber-200">
+                  {t("error_trial_unavailable")}
+                </p>
+              )
             ) : (
               <>
                 <Row label={t("api_text_model")}>

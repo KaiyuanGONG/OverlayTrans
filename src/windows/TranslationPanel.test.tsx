@@ -81,6 +81,12 @@ describe("TranslationPanel errors", () => {
   const expected = getLocale("zh")[userFacingErrorKey(backendError, "translation")];
 
   it("shows the mapped error in the panel body with a way to open settings", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "trial_info") {
+        return { available: true, apply_url: "https://trial.example.com/ot/#apply" };
+      }
+      return cmd === "get_config" ? DEFAULT_CONFIG : null;
+    });
     await renderPanel();
     fire("translation-status", { status: "error", generation: 1 });
     fire("translation-error", { error: backendError, generation: 1 });
@@ -94,8 +100,17 @@ describe("TranslationPanel errors", () => {
     // The API key error is fixed on the API tab, so the settings window is asked to open it.
     expect(emitMock).toHaveBeenCalledWith("overlaytrans-settings-tab", "api");
 
-    fireEvent.click(screen.getByRole("button", { name: "免费申请 7 天体验" }));
-    await waitFor(() => expect(openMock).toHaveBeenCalledWith("https://try.meetgloss.com/ot/#apply"));
+    fireEvent.click(await screen.findByRole("button", { name: "免费申请 7 天体验" }));
+    await waitFor(() => expect(openMock).toHaveBeenCalledWith("https://trial.example.com/ot/#apply"));
+  });
+
+  it("keeps the API key action without a trial when the build has no gateway", async () => {
+    await renderPanel();
+    fire("translation-status", { status: "error", generation: 1 });
+    fire("translation-error", { error: backendError, generation: 1 });
+
+    expect(await screen.findByRole("button", { name: "去填 API Key" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "免费申请 7 天体验" })).toBeNull();
   });
 
   it("brings the last translation back when the error is dismissed", async () => {

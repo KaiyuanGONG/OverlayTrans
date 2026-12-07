@@ -191,7 +191,9 @@ describe("free trial", () => {
   const credential = { token: "otk_test_000000000000000000000000000", token_id: "t_9b130ddfe9" };
 
   it("counts a redeemed trial as an existing setup", () => {
-    expect(hasExistingSetup(withConfig({ api: { provider: "trial", trial: credential } }))).toBe(true);
+    const savedTrial = withConfig({ api: { provider: "trial", trial: credential } });
+    expect(hasExistingSetup(savedTrial)).toBe(true);
+    expect(hasExistingSetup(savedTrial, false)).toBe(false);
     expect(hasExistingSetup(withConfig({ api: { provider: "trial", trial: null } }))).toBe(false);
     // A credential kept after switching to another provider is not a setup.
     expect(hasExistingSetup(withConfig({ api: { provider: "deepseek", trial: credential } }))).toBe(false);
