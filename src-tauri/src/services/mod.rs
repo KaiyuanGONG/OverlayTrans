@@ -22,8 +22,8 @@ use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::{Mutex, Notify};
 
-/// Raw RGBA pixels + dimensions from the most recent capture.
-pub type ScreenshotData = (Vec<u8>, u32, u32);
+/// Most recent captured frame, converted to PNG lazily on preview request.
+pub type ScreenshotData = Arc<crate::services::screen_capture::CapturedFrame>;
 
 /// Monotonically increasing generation counter.
 /// Each capture run, semantic config change, reset and API-key clear increments it.
@@ -61,7 +61,7 @@ pub struct AppState {
     pub auto_mode_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Wakes the auto cadence when its interval changes.
     pub auto_mode_notify: Arc<Notify>,
-    /// Raw RGBA pixels from the most recent capture, for settings preview
+    /// Most recent captured frame, for settings preview
     pub last_screenshot_raw: Arc<Mutex<Option<ScreenshotData>>>,
     /// Pipeline mutex — prevents concurrent translation runs
     pub pipeline_mutex: Arc<Mutex<()>>,
@@ -91,11 +91,6 @@ impl AppState {
         }
     }
 
-    /// Get the current generation.
-    pub fn current_generation(&self) -> Generation {
-        self.generation.load(Ordering::SeqCst)
-    }
-
     /// Increment generation and return the new value.
     /// Called for every capture run and on semantic config change or reset.
     pub fn next_generation(&self) -> Generation {
@@ -111,7 +106,7 @@ impl AppState {
     }
 
     /// Load config from the standard app data directory.
-    /// Uses load_and_migrate_config for legacy and schema-version migration.
+    /// Uses load_and_migrate_config for schema normalization and v3 → v4 upgrade.
     pub async fn load_config(&self) -> anyhow::Result<()> {
         let path = config_path()?;
         let (cfg, was_migrated) = if path.exists() {
@@ -199,7 +194,7 @@ mod tests {
     #[test]
     fn generation_starts_at_zero() {
         let state = AppState::new();
-        assert_eq!(state.current_generation(), 0);
+        assert_eq!(state.generation.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -209,7 +204,7 @@ mod tests {
         assert_eq!(g1, 1);
         let g2 = state.next_generation();
         assert_eq!(g2, 2);
-        assert_eq!(state.current_generation(), 2);
+        assert_eq!(state.generation.load(Ordering::SeqCst), 2);
     }
 
     #[test]

@@ -21,6 +21,39 @@ type SharedText = std::sync::Arc<tokio::sync::Mutex<Option<String>>>;
 
 const QUALITY_VLM_MAX_LONG_EDGE: u32 = 1280;
 
+struct SharedFrame(std::sync::Arc<CapturedFrame>);
+
+impl AsRef<[u8]> for SharedFrame {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.bgra
+    }
+}
+
+/// Arc-backed handles shared between manual and Auto pipeline runs.
+#[derive(Clone)]
+struct PipelineCtx {
+    context: std::sync::Arc<tokio::sync::Mutex<Vec<ContextEntry>>>,
+    last_ocr_text: SharedText,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    local_runtime:
+        std::sync::Arc<tokio::sync::RwLock<crate::services::local_runtime::LocalRuntime>>,
+}
+
+impl PipelineCtx {
+    fn from_state(state: &AppState) -> Self {
+        Self {
+            context: state.context.clone(),
+            last_ocr_text: state.last_ocr_text.clone(),
+            generation: state.generation.clone(),
+            local_runtime: state.local_runtime.clone(),
+        }
+    }
+
+    fn is_current(&self, gen: Generation) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst) == gen
+    }
+}
+
 async fn wait_for_auto_interval(
     config: &std::sync::Arc<tokio::sync::Mutex<crate::models::config::AppConfig>>,
     notify: &std::sync::Arc<tokio::sync::Notify>,
@@ -189,17 +222,13 @@ pub async fn start_auto_mode_internal(app: &AppHandle, state: &AppState) -> Resu
     }
 
     let state_config = state.config.clone();
-    let state_context = state.context.clone();
     let state_phash = state.last_phash.clone();
-    let state_last_ocr_text = state.last_ocr_text.clone();
     let state_pending_text = state.auto_pending_text.clone();
     let state_screenshot = state.last_screenshot_raw.clone();
     let state_pipeline_mutex = state.pipeline_mutex.clone();
     let state_auto_notify = state.auto_mode_notify.clone();
-    let state_local_runtime = state.local_runtime.clone();
+    let ctx = PipelineCtx::from_state(state);
     let app_clone = app.clone();
-
-    let state_gen = state.generation.clone();
 
     // A new Auto session never confirms text seen by an earlier one.
     *state.auto_pending_text.lock().await = None;
@@ -230,7 +259,7 @@ pub async fn start_auto_mode_internal(app: &AppHandle, state: &AppState) -> Resu
 
             if auto_failure_cooldown_active(
                 last_failure,
-                state_gen.load(std::sync::atomic::Ordering::SeqCst),
+                ctx.generation.load(std::sync::atomic::Ordering::SeqCst),
                 tokio::time::Instant::now(),
             ) {
                 continue;
@@ -245,7 +274,10 @@ pub async fn start_auto_mode_internal(app: &AppHandle, state: &AppState) -> Resu
             };
 
             // Every accepted auto pipeline gets a distinct generation.
-            let gen = state_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let gen = ctx
+                .generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
             sample = sample.wrapping_add(1);
 
             let cfg = state_config.lock().await.clone();
@@ -260,7 +292,7 @@ pub async fn start_auto_mode_internal(app: &AppHandle, state: &AppState) -> Resu
             };
 
             let frame = match screen_capture::capture_region_bgra(region).await {
-                Ok(frame) => frame,
+                Ok(frame) => std::sync::Arc::new(frame),
                 Err(e) => {
                     log::warn!("Capture failed: {e}");
                     continue;
@@ -270,7 +302,7 @@ pub async fn start_auto_mode_internal(app: &AppHandle, state: &AppState) -> Resu
             // Change detection directly on native BGRA pixels
             let changed = {
                 let mut last = state_phash.lock().await;
-                if state_gen.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                if !ctx.is_current(gen) {
                     continue;
                 }
                 change_detector::has_changed_bgra(
@@ -291,21 +323,16 @@ pub async fn start_auto_mode_internal(app: &AppHandle, state: &AppState) -> Resu
                 continue;
             }
 
-            // Store RGBA pixels for screenshot preview only when processing a sample.
-            *state_screenshot.lock().await = Some((frame.to_rgba_raw(), frame.width, frame.height));
+            // Store Arc<CapturedFrame> for lazy PNG encoding on settings preview.
+            *state_screenshot.lock().await = Some(std::sync::Arc::clone(&frame));
 
-            // Run OCR + translate with the cloned state handles; the spawned
-            // auto task cannot hold a `State<AppState>`.
-            if let Err(e) = emit_ocr_and_translate_auto(
+            if let Err(e) = emit_ocr_and_translate(
                 &app_clone,
                 &frame,
-                &state_context,
-                &state_last_ocr_text,
-                &state_pending_text,
+                &ctx,
+                Some(&state_pending_text),
                 &cfg,
                 gen,
-                &state_gen,
-                &state_local_runtime,
             )
             .await
             {
@@ -482,7 +509,7 @@ async fn run_pipeline(app: &AppHandle, state: &AppState) -> Result<(), String> {
 
     // Every accepted manual pipeline gets a distinct generation.
     let gen = state.next_generation();
-
+    let ctx = PipelineCtx::from_state(state);
     let cfg = state.config.lock().await.clone();
 
     let region = compute_ocr_region(app, &cfg.capture_region)?;
@@ -490,7 +517,7 @@ async fn run_pipeline(app: &AppHandle, state: &AppState) -> Result<(), String> {
     emit_status(app, "capturing", gen);
 
     let frame = match screen_capture::capture_region_bgra(region).await {
-        Ok(frame) => frame,
+        Ok(frame) => std::sync::Arc::new(frame),
         Err(e) => {
             let msg = format!("{e:#}");
             emit_status(app, "error", gen);
@@ -499,14 +526,13 @@ async fn run_pipeline(app: &AppHandle, state: &AppState) -> Result<(), String> {
         }
     };
 
-    // Store raw RGBA pixels for the screenshot preview feature.
-    *state.last_screenshot_raw.lock().await =
-        Some((frame.to_rgba_raw(), frame.width, frame.height));
+    // Store Arc<CapturedFrame>; PNG conversion runs lazily on preview request.
+    *state.last_screenshot_raw.lock().await = Some(std::sync::Arc::clone(&frame));
 
     // Manual trigger: always translate regardless of whether the image changed.
     {
         let mut last = state.last_phash.lock().await;
-        if state.current_generation() != gen {
+        if !ctx.is_current(gen) {
             return Err("Generation changed before change-detection update".to_string());
         }
         change_detector::has_changed_bgra(
@@ -518,7 +544,7 @@ async fn run_pipeline(app: &AppHandle, state: &AppState) -> Result<(), String> {
         );
     }
 
-    match emit_ocr_and_translate(app, &frame, state, false, &cfg, gen).await {
+    match emit_ocr_and_translate(app, &frame, &ctx, None, &cfg, gen).await {
         Ok(()) => Ok(()),
         Err(e) => {
             let msg = format!("{e:#}");
@@ -533,18 +559,23 @@ async fn run_pipeline(app: &AppHandle, state: &AppState) -> Result<(), String> {
 
 async fn emit_ocr_and_translate(
     app: &AppHandle,
-    frame: &CapturedFrame,
-    state: &AppState,
-    skip_if_same_source: bool,
+    frame: &std::sync::Arc<CapturedFrame>,
+    ctx: &PipelineCtx,
+    pending_text: Option<&SharedText>,
     cfg: &crate::models::config::AppConfig,
     gen: Generation,
 ) -> anyhow::Result<()> {
-    let mode = &cfg.translation.mode;
+    let text_gate = pending_text.map_or(OcrGate::Always, OcrGate::Stable);
+    let fallback_gate = if pending_text.is_some() {
+        OcrGate::SkipIfSame
+    } else {
+        OcrGate::Always
+    };
 
-    match mode {
+    match cfg.translation.mode {
         TranslationMode::Quality => run_quality_with_one_fallback(
-            || run_quality_pipeline(app, frame, state, cfg, gen),
-            || run_speed_pipeline(app, frame, state, skip_if_same_source, cfg, gen),
+            || run_quality_pipeline(app, frame, ctx, cfg, gen),
+            || run_speed_pipeline(app, frame, ctx, fallback_gate, cfg, gen),
             |reason| {
                 log::warn!("Quality mode failed, attempting Speed fallback: {reason}");
                 let concise = concise_quality_failure_reason(reason);
@@ -557,13 +588,11 @@ async fn emit_ocr_and_translate(
         )
         .await
         .map(|_| ()),
-        TranslationMode::Speed => {
-            run_speed_pipeline(app, frame, state, skip_if_same_source, cfg, gen).await
-        }
+        TranslationMode::Speed => run_speed_pipeline(app, frame, ctx, text_gate, cfg, gen).await,
         TranslationMode::Local => {
             // Local mode: WinRT OCR → local llama.cpp translate (NO remote fallback)
             run_local_without_remote_fallback(|| {
-                run_local_pipeline(app, frame, state, skip_if_same_source, cfg, gen)
+                run_local_pipeline(app, frame, ctx, text_gate, cfg, gen)
             })
             .await
         }
@@ -573,8 +602,8 @@ async fn emit_ocr_and_translate(
 /// Run the Quality (VLM) pipeline: screenshot → VLM multimodal translate.
 async fn run_quality_pipeline(
     app: &AppHandle,
-    frame: &CapturedFrame,
-    state: &AppState,
+    frame: &std::sync::Arc<CapturedFrame>,
+    ctx: &PipelineCtx,
     cfg: &crate::models::config::AppConfig,
     gen: Generation,
 ) -> Result<(), QualityPipelineError> {
@@ -598,8 +627,7 @@ async fn run_quality_pipeline(
     translate_online::validate_vlm_configuration(&vision_api)
         .map_err(|error| QualityPipelineError::Configuration(error.to_string()))?;
 
-    // Check generation
-    if state.current_generation() != gen {
+    if !ctx.is_current(gen) {
         return Err(QualityPipelineError::Stale(
             "Generation changed, aborting stale pipeline".to_string(),
         ));
@@ -607,21 +635,22 @@ async fn run_quality_pipeline(
 
     emit_status(app, "translating", gen);
 
-    // Smart resize / encode screenshot for VLM (fast transfer + smaller visual token budget)
-    let (encoded_bytes, image_mime) = frame
-        .encode_for_vlm(QUALITY_VLM_MAX_LONG_EDGE)
-        .map_err(QualityPipelineError::Internal)?;
+    // Offload resize / image encoding to a blocking thread to keep async workers responsive.
+    let frame_for_encode = std::sync::Arc::clone(frame);
+    let (encoded_bytes, image_mime) = tokio::task::spawn_blocking(move || {
+        frame_for_encode.encode_for_vlm(QUALITY_VLM_MAX_LONG_EDGE)
+    })
+    .await
+    .map_err(|e| QualityPipelineError::Internal(anyhow::anyhow!("VLM encode panicked: {e}")))?
+    .map_err(QualityPipelineError::Internal)?;
 
-    // Compute image digest for cache key
     let image_digest = compute_image_digest(&encoded_bytes);
 
     // Run streaming VLM translation
-    let context_entries = state.context.lock().await.clone();
+    let context_entries = ctx.context.lock().await.clone();
     let translator = OnlineTranslator::new().on_trial_quota(super::trial::quota_reporter(app));
-    let target_lang = &cfg.translation.target_lang;
     let app_clone = app.clone();
-    let generation = state.generation.clone();
-    let gen_for_chunk = gen;
+    let generation = ctx.generation.clone();
 
     let outcome = translator
         .translate_vlm_with_cache_mime(
@@ -631,22 +660,20 @@ async fn run_quality_pipeline(
             &context_entries,
             &vision_api,
             &cfg.translation.source_lang,
-            target_lang,
+            &cfg.translation.target_lang,
             None,
             StreamObserver {
                 on_chunk: |chunk: &str| {
-                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk {
-                        emit_chunk(&app_clone, chunk, gen_for_chunk);
+                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                        emit_chunk(&app_clone, chunk, gen);
                     }
                 },
-                is_current: || {
-                    generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk
-                },
+                is_current: || generation.load(std::sync::atomic::Ordering::SeqCst) == gen,
             },
         )
         .await;
 
-    if state.current_generation() != gen {
+    if !ctx.is_current(gen) {
         return Err(QualityPipelineError::Stale(
             "Generation changed during VLM translation, discarding result".to_string(),
         ));
@@ -658,29 +685,26 @@ async fn run_quality_pipeline(
 
     // Update context (Quality mode: source is empty, target is the translation)
     {
-        let mut ctx = state.context.lock().await;
-        if state.current_generation() != gen {
+        let mut context = ctx.context.lock().await;
+        if !ctx.is_current(gen) {
             return Err(QualityPipelineError::Stale(
                 "Generation changed before context update".to_string(),
             ));
         }
         push_bounded_context(
-            &mut ctx,
+            &mut context,
             String::new(),
             translated.clone(),
             cfg.translation.context_size,
         );
     }
 
-    let provider_label = quality_provider_label(&cfg.api);
-    let ocr_engine = format!("vlm-{}", vision_profile.model);
-
     let result = TranslationResult {
         source: String::new(),
         target: translated,
-        ocr_engine,
+        ocr_engine: format!("vlm-{}", vision_profile.model),
         translation_engine: "quality".to_string(),
-        provider_label,
+        provider_label: quality_provider_label(&cfg.api),
         latency_ms,
         generation: gen,
         trial: vision_profile.provider == RemoteProviderId::Trial,
@@ -710,55 +734,148 @@ impl OcrSource {
     }
 }
 
+/// How an OCR run decides whether its text is translated on this attempt.
+#[derive(Clone, Copy)]
+enum OcrGate<'a> {
+    /// Manual trigger: translate any non-empty OCR result.
+    Always,
+    /// Auto Quality→Speed fallback: translate immediately unless equal to last text.
+    SkipIfSame,
+    /// Auto Speed and Local: translate once two consecutive samples match.
+    Stable(&'a SharedText),
+}
+
+/// Write `value` into `slot` unless a newer generation has started.
+async fn store_if_current(
+    slot: &SharedText,
+    value: Option<String>,
+    gen: Generation,
+    generation: &std::sync::atomic::AtomicU64,
+) -> bool {
+    let mut guard = slot.lock().await;
+    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
+        return false;
+    }
+    *guard = value;
+    true
+}
+
+async fn ocr_source_with_gate(
+    app: &AppHandle,
+    frame: &std::sync::Arc<CapturedFrame>,
+    winrt_tag: &str,
+    ctx: &PipelineCtx,
+    gate: OcrGate<'_>,
+    gen: Generation,
+) -> anyhow::Result<Option<OcrSource>> {
+    use anyhow::Context;
+
+    if !matches!(gate, OcrGate::Stable(_)) {
+        emit_status(app, "ocr", gen);
+    }
+    let ocr = ocr_winrt::recognize_bgra(
+        SharedFrame(std::sync::Arc::clone(frame)),
+        frame.width,
+        frame.height,
+        winrt_tag,
+    )
+    .await
+    .context("WinRT OCR failed")?;
+    let source = OcrSource::new(&ocr.text);
+
+    match gate {
+        OcrGate::Always => {
+            if ocr.is_empty() {
+                emit_status(app, "idle", gen);
+                return Ok(None);
+            }
+            Ok(Some(source))
+        }
+        OcrGate::SkipIfSame => {
+            let last = ctx.last_ocr_text.lock().await;
+            if source.key.is_empty() || last.as_deref() == Some(source.key.as_str()) {
+                emit_status(app, "idle", gen);
+                return Ok(None);
+            }
+            Ok(Some(source))
+        }
+        OcrGate::Stable(pending) => {
+            let last = ctx.last_ocr_text.lock().await.clone();
+            let previous = pending.lock().await.clone();
+            let decision =
+                auto_stability::decide(last.as_deref(), previous.as_deref(), &source.key);
+            let translate = decision == AutoDecision::Translate;
+            let next_pending = match decision {
+                AutoDecision::Wait(text) => Some(text),
+                AutoDecision::Skip | AutoDecision::Translate => None,
+            };
+            if !store_if_current(pending, next_pending, gen, &ctx.generation).await {
+                anyhow::bail!("Generation changed, aborting stale pipeline");
+            }
+            if !translate {
+                return Ok(None);
+            }
+            // `last_ocr_text` is updated only after translation succeeds, so a
+            // transient error can still retry after cooldown.
+            Ok(Some(source))
+        }
+    }
+}
+
+async fn commit_ocr_result(
+    ctx: &PipelineCtx,
+    gen: Generation,
+    source: &OcrSource,
+    translated: &str,
+    context_size: usize,
+) -> anyhow::Result<()> {
+    {
+        let mut context = ctx.context.lock().await;
+        if !ctx.is_current(gen) {
+            anyhow::bail!("Generation changed before context update");
+        }
+        push_bounded_context(
+            &mut context,
+            source.text.clone(),
+            translated.to_string(),
+            context_size,
+        );
+    }
+    {
+        let mut last = ctx.last_ocr_text.lock().await;
+        if !ctx.is_current(gen) {
+            anyhow::bail!("Generation changed before OCR baseline update");
+        }
+        *last = Some(source.key.clone());
+    }
+    Ok(())
+}
+
 /// Run the Speed pipeline: OCR → text translation.
 async fn run_speed_pipeline(
     app: &AppHandle,
-    frame: &CapturedFrame,
-    state: &AppState,
-    skip_if_same_source: bool,
+    frame: &std::sync::Arc<CapturedFrame>,
+    ctx: &PipelineCtx,
+    gate: OcrGate<'_>,
     cfg: &crate::models::config::AppConfig,
     gen: Generation,
 ) -> anyhow::Result<()> {
-    use anyhow::Context;
-
-    emit_status(app, "ocr", gen);
-
     let winrt_tag = resolve_ocr_winrt_tag(&cfg.translation.source_lang)?;
-
-    let ocr = ocr_winrt::recognize_bgra(frame.bgra.clone(), frame.width, frame.height, winrt_tag)
-        .await
-        .context("WinRT OCR failed")?;
-
-    if ocr.is_empty() {
-        emit_status(app, "idle", gen);
+    let Some(source) = ocr_source_with_gate(app, frame, winrt_tag, ctx, gate, gen).await? else {
         return Ok(());
-    }
+    };
 
-    let source = OcrSource::new(&ocr.text);
-
-    if skip_if_same_source {
-        let last = state.last_ocr_text.lock().await;
-        if last.as_deref() == Some(source.key.as_str()) {
-            emit_status(app, "idle", gen);
-            return Ok(());
-        }
-    }
-
-    // Check generation
-    if state.current_generation() != gen {
+    if !ctx.is_current(gen) {
         anyhow::bail!("Generation changed, aborting stale pipeline");
     }
 
     emit_status(app, "translating", gen);
 
-    // Run streaming translation
-    let context_entries = state.context.lock().await.clone();
+    let context_entries = ctx.context.lock().await.clone();
     let (glossary_appendix, glossary_digest) = glossary_for_source(&source.text, cfg);
     let translator = OnlineTranslator::new().on_trial_quota(super::trial::quota_reporter(app));
-    let target_lang = &cfg.translation.target_lang;
     let app_clone = app.clone();
-    let generation = state.generation.clone();
-    let gen_for_chunk = gen;
+    let generation = ctx.generation.clone();
     let started = std::time::Instant::now();
     // What the panel has shown, kept for a trial stream that fails midway.
     let mut streamed = String::new();
@@ -769,20 +886,18 @@ async fn run_speed_pipeline(
             &context_entries,
             &cfg.api,
             &cfg.translation.source_lang,
-            target_lang,
+            &cfg.translation.target_lang,
             &TranslationMode::Speed,
             glossary_appendix.as_deref(),
             &glossary_digest,
             StreamObserver {
                 on_chunk: |chunk: &str| {
-                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk {
+                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen {
                         streamed.push_str(chunk);
-                        emit_chunk(&app_clone, chunk, gen_for_chunk);
+                        emit_chunk(&app_clone, chunk, gen);
                     }
                 },
-                is_current: || {
-                    generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk
-                },
+                is_current: || generation.load(std::sync::atomic::Ordering::SeqCst) == gen,
             },
         )
         .await;
@@ -790,7 +905,7 @@ async fn run_speed_pipeline(
         Ok(translation) => translation,
         Err(error) => {
             if let Some(partial) = super::trial::partial_translation(&error, &streamed) {
-                if state.current_generation() == gen {
+                if ctx.is_current(gen) {
                     emit_incomplete_trial_result(
                         app,
                         &source.text,
@@ -807,41 +922,17 @@ async fn run_speed_pipeline(
         }
     };
 
-    // Verify generation before committing state writes
-    if state.current_generation() != gen {
+    if !ctx.is_current(gen) {
         anyhow::bail!("Generation changed during translation, discarding result");
     }
-
-    // Update context
-    {
-        let mut ctx = state.context.lock().await;
-        if state.current_generation() != gen {
-            anyhow::bail!("Generation changed before context update");
-        }
-        push_bounded_context(
-            &mut ctx,
-            source.text.clone(),
-            translated.clone(),
-            cfg.translation.context_size,
-        );
-    }
-
-    {
-        let mut last = state.last_ocr_text.lock().await;
-        if state.current_generation() != gen {
-            anyhow::bail!("Generation changed before OCR baseline update");
-        }
-        *last = Some(source.key.clone());
-    }
-
-    let provider_label = cfg.api.provider.to_string();
+    commit_ocr_result(ctx, gen, &source, &translated, cfg.translation.context_size).await?;
 
     let result = TranslationResult {
         source: source.text,
         target: translated,
         ocr_engine: format!("winrt-{winrt_tag}"),
         translation_engine: "speed".to_string(),
-        provider_label,
+        provider_label: cfg.api.provider.to_string(),
         latency_ms,
         generation: gen,
         trial: cfg.api.provider == RemoteProviderId::Trial,
@@ -885,49 +976,28 @@ fn emit_incomplete_trial_result(
 /// NEVER falls back to remote. Fails directly on error.
 async fn run_local_pipeline(
     app: &AppHandle,
-    frame: &CapturedFrame,
-    state: &AppState,
-    skip_if_same_source: bool,
+    frame: &std::sync::Arc<CapturedFrame>,
+    ctx: &PipelineCtx,
+    gate: OcrGate<'_>,
     cfg: &crate::models::config::AppConfig,
     gen: Generation,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
 
-    emit_status(app, "ocr", gen);
-
-    // Local mode still uses WinRT OCR
     let winrt_tag = resolve_ocr_winrt_tag(&cfg.translation.source_lang)?;
-
-    let ocr = ocr_winrt::recognize_bgra(frame.bgra.clone(), frame.width, frame.height, winrt_tag)
-        .await
-        .context("WinRT OCR failed")?;
-
-    if ocr.is_empty() {
-        emit_status(app, "idle", gen);
+    let Some(source) = ocr_source_with_gate(app, frame, winrt_tag, ctx, gate, gen).await? else {
         return Ok(());
-    }
+    };
 
-    let source = OcrSource::new(&ocr.text);
-
-    if skip_if_same_source {
-        let last = state.last_ocr_text.lock().await;
-        if last.as_deref() == Some(source.key.as_str()) {
-            emit_status(app, "idle", gen);
-            return Ok(());
-        }
-    }
-
-    if state.current_generation() != gen {
+    if !ctx.is_current(gen) {
         anyhow::bail!("Generation changed, aborting stale pipeline");
     }
 
     emit_status(app, "translating", gen);
 
-    // Get local runtime endpoint
     let local = &cfg.local;
     let endpoint = if local.backend == LocalBackend::BundledLlamaCpp {
-        // Use the managed process endpoint
-        let runtime = state.local_runtime.read().await;
+        let runtime = ctx.local_runtime.read().await;
         runtime
             .translation_endpoint(local)
             .await
@@ -940,13 +1010,11 @@ async fn run_local_pipeline(
     let model = crate::services::translate_local::LocalTranslator::effective_model(local)
         .map_err(|e| anyhow::anyhow!(e))?;
 
-    let context_entries = state.context.lock().await.clone();
+    let context_entries = ctx.context.lock().await.clone();
     let (glossary_appendix, _) = glossary_for_source(&source.text, cfg);
     let translator = crate::services::translate_local::LocalTranslator::new();
-    let target_lang = &cfg.translation.target_lang;
     let app_clone = app.clone();
-    let generation = state.generation.clone();
-    let gen_for_chunk = gen;
+    let generation = ctx.generation.clone();
     let bundled_kv_cache = local.backend == LocalBackend::BundledLlamaCpp;
 
     let (translated, latency_ms) = translator
@@ -955,55 +1023,32 @@ async fn run_local_pipeline(
             &context_entries,
             &endpoint,
             &model,
-            target_lang,
+            &cfg.translation.target_lang,
             glossary_appendix.as_deref(),
             bundled_kv_cache,
             &mut crate::services::translate_online::StreamObserver {
                 on_chunk: |chunk: &str| {
-                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk {
-                        emit_chunk(&app_clone, chunk, gen_for_chunk);
+                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                        emit_chunk(&app_clone, chunk, gen);
                     }
                 },
-                is_current: || {
-                    generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk
-                },
+                is_current: || generation.load(std::sync::atomic::Ordering::SeqCst) == gen,
             },
         )
         .await
         .context("Local translation failed")?;
 
-    if state.current_generation() != gen {
+    if !ctx.is_current(gen) {
         anyhow::bail!("Generation changed during local translation, discarding result");
     }
-
-    // Update context
-    {
-        let mut ctx = state.context.lock().await;
-        if state.current_generation() != gen {
-            anyhow::bail!("Generation changed before context update");
-        }
-        push_bounded_context(
-            &mut ctx,
-            source.text.clone(),
-            translated.clone(),
-            cfg.translation.context_size,
-        );
-    }
-
-    {
-        let mut last = state.last_ocr_text.lock().await;
-        if state.current_generation() != gen {
-            anyhow::bail!("Generation changed before OCR baseline update");
-        }
-        *last = Some(source.key.clone());
-    }
+    commit_ocr_result(ctx, gen, &source, &translated, cfg.translation.context_size).await?;
 
     let provider_label = match local.backend {
-        crate::models::config::LocalBackend::BundledLlamaCpp => "Local (Bundled)".to_string(),
-        crate::models::config::LocalBackend::CustomLoopback => "Local (Custom)".to_string(),
+        LocalBackend::BundledLlamaCpp => "Local (Bundled)".to_string(),
+        LocalBackend::CustomLoopback => "Local (Custom)".to_string(),
     };
 
-    let result = crate::models::translation::TranslationResult {
+    let result = TranslationResult {
         source: source.text,
         target: translated,
         ocr_engine: format!("winrt-{winrt_tag}"),
@@ -1019,85 +1064,6 @@ async fn run_local_pipeline(
     emit_status(app, "done", gen);
 
     Ok(())
-}
-
-/// How an Auto sample decides whether its OCR text is translated.
-#[derive(Clone, Copy)]
-enum AutoTextGate<'a> {
-    /// Quality→Speed fallback: translate now unless the text equals the last
-    /// translated text.
-    SkipIfSame,
-    /// Speed and Local: translate a text only once two consecutive samples
-    /// read the same (see `auto_stability::decide`). Holds the pending text.
-    Stable(&'a SharedText),
-}
-
-/// Write `value` into `slot` unless a newer generation has started.
-async fn store_if_current(
-    slot: &SharedText,
-    value: Option<String>,
-    gen: Generation,
-    generation: &std::sync::atomic::AtomicU64,
-) -> bool {
-    let mut guard = slot.lock().await;
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        return false;
-    }
-    *guard = value;
-    true
-}
-
-/// Auto mode: OCR the frame and decide whether its text is translated on
-/// this sample. `None` means there is nothing to translate yet. With the
-/// stable gate no status is emitted unless a translation starts, so the
-/// extra confirmation samples do not flicker the panel.
-async fn auto_ocr_source(
-    app: &AppHandle,
-    frame: &CapturedFrame,
-    winrt_tag: &str,
-    last_ocr_text: &SharedText,
-    gate: AutoTextGate<'_>,
-    gen: Generation,
-    generation: &std::sync::atomic::AtomicU64,
-) -> anyhow::Result<Option<OcrSource>> {
-    use anyhow::Context;
-
-    if matches!(gate, AutoTextGate::SkipIfSame) {
-        emit_status(app, "ocr", gen);
-    }
-    let ocr = ocr_winrt::recognize_bgra(frame.bgra.clone(), frame.width, frame.height, winrt_tag)
-        .await
-        .context("WinRT OCR failed")?;
-    let source = OcrSource::new(&ocr.text);
-    let last = last_ocr_text.lock().await.clone();
-
-    let pending = match gate {
-        AutoTextGate::SkipIfSame => {
-            if source.key.is_empty() || last.as_deref() == Some(source.key.as_str()) {
-                emit_status(app, "idle", gen);
-                return Ok(None);
-            }
-            return Ok(Some(source));
-        }
-        AutoTextGate::Stable(pending) => pending,
-    };
-
-    let previous = pending.lock().await.clone();
-    let decision = auto_stability::decide(last.as_deref(), previous.as_deref(), &source.key);
-    let translate = decision == AutoDecision::Translate;
-    let next_pending = match decision {
-        AutoDecision::Wait(text) => Some(text),
-        AutoDecision::Skip | AutoDecision::Translate => None,
-    };
-    if !store_if_current(pending, next_pending, gen, generation).await {
-        anyhow::bail!("Generation changed, aborting stale pipeline");
-    }
-    if !translate {
-        return Ok(None);
-    }
-    // Note: `last_ocr_text` is updated only after translation succeeds, so a
-    // transient translation error can still retry after cooldown.
-    Ok(Some(source))
 }
 
 const AUTO_FAILURE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1113,455 +1079,30 @@ fn auto_failure_cooldown_active(
     current_gen == failed_gen && now.saturating_duration_since(failed_at) < AUTO_FAILURE_COOLDOWN
 }
 
-/// Auto-mode Local pipeline: WinRT OCR → local translate.
-#[allow(clippy::too_many_arguments)]
-async fn run_local_pipeline_auto(
-    app: &AppHandle,
-    frame: &CapturedFrame,
-    context: &std::sync::Arc<tokio::sync::Mutex<Vec<crate::models::translation::ContextEntry>>>,
-    last_ocr_text: &SharedText,
-    gate: AutoTextGate<'_>,
-    cfg: &crate::models::config::AppConfig,
-    gen: Generation,
-    generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    local_runtime: &std::sync::Arc<
-        tokio::sync::RwLock<crate::services::local_runtime::LocalRuntime>,
-    >,
-) -> anyhow::Result<()> {
-    use anyhow::Context;
-
-    let winrt_tag = resolve_ocr_winrt_tag(&cfg.translation.source_lang)?;
-
-    let Some(source) =
-        auto_ocr_source(app, frame, winrt_tag, last_ocr_text, gate, gen, generation).await?
-    else {
-        return Ok(());
-    };
-
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        anyhow::bail!("Generation changed, aborting stale pipeline");
-    }
-
-    emit_status(app, "translating", gen);
-
-    // Get local runtime endpoint
-    let local = &cfg.local;
-    let endpoint = if local.backend == LocalBackend::BundledLlamaCpp {
-        let runtime = local_runtime.read().await;
-        runtime
-            .translation_endpoint(local)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))?
-    } else {
-        crate::services::translate_local::LocalTranslator::effective_endpoint(local)
-            .map_err(|e| anyhow::anyhow!(e))?
-    };
-
-    let model = crate::services::translate_local::LocalTranslator::effective_model(local)
-        .map_err(|e| anyhow::anyhow!(e))?;
-
-    let context_entries = context.lock().await.clone();
-    let (glossary_appendix, _) = glossary_for_source(&source.text, cfg);
-    let translator = crate::services::translate_local::LocalTranslator::new();
-    let app_clone = app.clone();
-    let gen_for_chunk = gen;
-    let bundled_kv_cache = local.backend == LocalBackend::BundledLlamaCpp;
-
-    let (translated, latency_ms) = translator
-        .translate_stream_with_options(
-            &source.text,
-            &context_entries,
-            &endpoint,
-            &model,
-            &cfg.translation.target_lang,
-            glossary_appendix.as_deref(),
-            bundled_kv_cache,
-            &mut crate::services::translate_online::StreamObserver {
-                on_chunk: |chunk: &str| {
-                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk {
-                        emit_chunk(&app_clone, chunk, gen_for_chunk);
-                    }
-                },
-                is_current: || generation.load(std::sync::atomic::Ordering::SeqCst) == gen,
-            },
-        )
-        .await
-        .context("Local translation failed")?;
-
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        anyhow::bail!("Generation changed during local translation, discarding result");
-    }
-
-    {
-        let mut ctx = context.lock().await;
-        if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-            anyhow::bail!("Generation changed before context update");
-        }
-        push_bounded_context(
-            &mut ctx,
-            source.text.clone(),
-            translated.clone(),
-            cfg.translation.context_size,
-        );
-    }
-
-    {
-        let mut last = last_ocr_text.lock().await;
-        if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-            anyhow::bail!("Generation changed before OCR baseline update");
-        }
-        *last = Some(source.key.clone());
-    }
-
-    let provider_label = match local.backend {
-        crate::models::config::LocalBackend::BundledLlamaCpp => "Local (Bundled)".to_string(),
-        crate::models::config::LocalBackend::CustomLoopback => "Local (Custom)".to_string(),
-    };
-
-    let result = crate::models::translation::TranslationResult {
-        source: source.text,
-        target: translated,
-        ocr_engine: format!("winrt-{winrt_tag}"),
-        translation_engine: "local".to_string(),
-        provider_label,
-        latency_ms,
-        generation: gen,
-        trial: false,
-        incomplete: false,
-    };
-
-    let _ = app.emit("translation-result", &result);
-    emit_status(app, "done", gen);
-
-    Ok(())
-}
-
-/// Auto-mode variant of emit_ocr_and_translate.
-/// Uses AtomicU64 generation directly (no AppState ref needed in the spawned task).
-#[allow(clippy::too_many_arguments)]
-async fn emit_ocr_and_translate_auto(
-    app: &AppHandle,
-    frame: &CapturedFrame,
-    context: &std::sync::Arc<tokio::sync::Mutex<Vec<ContextEntry>>>,
-    last_ocr_text: &SharedText,
-    pending_text: &SharedText,
-    cfg: &crate::models::config::AppConfig,
-    gen: Generation,
-    generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    local_runtime: &std::sync::Arc<
-        tokio::sync::RwLock<crate::services::local_runtime::LocalRuntime>,
-    >,
-) -> anyhow::Result<()> {
-    match cfg.translation.mode {
-        TranslationMode::Quality => run_quality_with_one_fallback(
-            || run_quality_pipeline_auto(app, frame, context, cfg, gen, generation),
-            || {
-                run_speed_pipeline_auto(
-                    app,
-                    frame,
-                    context,
-                    last_ocr_text,
-                    AutoTextGate::SkipIfSame,
-                    cfg,
-                    gen,
-                    generation,
-                )
-            },
-            |reason| {
-                log::warn!("Quality auto failed, attempting Speed fallback: {reason}");
-                let concise = concise_quality_failure_reason(reason);
-                emit_warning(
-                    app,
-                    &format!("图像翻译失败，已改用文本翻译：{concise}"),
-                    gen,
-                );
-            },
-        )
-        .await
-        .map(|_| ()),
-        TranslationMode::Speed => {
-            run_speed_pipeline_auto(
-                app,
-                frame,
-                context,
-                last_ocr_text,
-                AutoTextGate::Stable(pending_text),
-                cfg,
-                gen,
-                generation,
-            )
-            .await
-        }
-        TranslationMode::Local => {
-            // Local mode: WinRT OCR → local llama.cpp translate (NO remote fallback)
-            run_local_without_remote_fallback(|| {
-                run_local_pipeline_auto(
-                    app,
-                    frame,
-                    context,
-                    last_ocr_text,
-                    AutoTextGate::Stable(pending_text),
-                    cfg,
-                    gen,
-                    generation,
-                    local_runtime,
-                )
-            })
-            .await
-        }
-    }
-}
-
-/// Auto-mode Quality pipeline: VLM translate without OCR.
-async fn run_quality_pipeline_auto(
-    app: &AppHandle,
-    frame: &CapturedFrame,
-    context: &std::sync::Arc<tokio::sync::Mutex<Vec<ContextEntry>>>,
-    cfg: &crate::models::config::AppConfig,
-    gen: Generation,
-    generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-) -> Result<(), QualityPipelineError> {
-    use anyhow::Context;
-
-    let vision_profile = cfg.api.resolved_vision_profile();
-    if !vision_profile.supports_vision() {
-        return Err(QualityPipelineError::Configuration(
-            "当前图像服务不支持图像输入。请前往 API 设置。".to_string(),
-        ));
-    }
-
-    if vision_profile.model.trim().is_empty() {
-        return Err(QualityPipelineError::Configuration(
-            "图像模型未配置。请前往 API 设置。".to_string(),
-        ));
-    }
-    let vision_api = vision_profile.to_api_config();
-    translate_online::validate_vlm_configuration(&vision_api)
-        .map_err(|error| QualityPipelineError::Configuration(error.to_string()))?;
-
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        return Err(QualityPipelineError::Stale(
-            "Generation changed, aborting stale pipeline".to_string(),
-        ));
-    }
-
-    emit_status(app, "translating", gen);
-
-    let (encoded_bytes, image_mime) = frame
-        .encode_for_vlm(QUALITY_VLM_MAX_LONG_EDGE)
-        .map_err(QualityPipelineError::Internal)?;
-    let image_digest = compute_image_digest(&encoded_bytes);
-
-    let context_entries = context.lock().await.clone();
-    let translator = OnlineTranslator::new().on_trial_quota(super::trial::quota_reporter(app));
-    let app_clone = app.clone();
-    let gen_for_chunk = gen;
-
-    let outcome = translator
-        .translate_vlm_with_cache_mime(
-            &encoded_bytes,
-            image_mime,
-            &image_digest,
-            &context_entries,
-            &vision_api,
-            &cfg.translation.source_lang,
-            &cfg.translation.target_lang,
-            None,
-            StreamObserver {
-                on_chunk: |chunk: &str| {
-                    if generation.load(std::sync::atomic::Ordering::SeqCst) == gen_for_chunk {
-                        emit_chunk(&app_clone, chunk, gen_for_chunk);
-                    }
-                },
-                is_current: || generation.load(std::sync::atomic::Ordering::SeqCst) == gen,
-            },
-        )
-        .await;
-
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        return Err(QualityPipelineError::Stale(
-            "Generation changed during VLM translation, discarding result".to_string(),
-        ));
-    }
-
-    let (translated, latency_ms) = outcome
-        .context("VLM translation failed")
-        .map_err(QualityPipelineError::Runtime)?;
-
-    {
-        let mut ctx = context.lock().await;
-        if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-            return Err(QualityPipelineError::Stale(
-                "Generation changed before context update".to_string(),
-            ));
-        }
-        push_bounded_context(
-            &mut ctx,
-            String::new(),
-            translated.clone(),
-            cfg.translation.context_size,
-        );
-    }
-
-    let result = TranslationResult {
-        source: String::new(),
-        target: translated,
-        ocr_engine: format!("vlm-{}", vision_profile.model),
-        translation_engine: "quality".to_string(),
-        provider_label: quality_provider_label(&cfg.api),
-        latency_ms,
-        generation: gen,
-        trial: vision_profile.provider == RemoteProviderId::Trial,
-        incomplete: false,
-    };
-
-    let _ = app.emit("translation-result", &result);
-    emit_status(app, "done", gen);
-
-    Ok(())
-}
-
-/// Auto-mode Speed pipeline: OCR → text translate.
-#[allow(clippy::too_many_arguments)]
-async fn run_speed_pipeline_auto(
-    app: &AppHandle,
-    frame: &CapturedFrame,
-    context: &std::sync::Arc<tokio::sync::Mutex<Vec<ContextEntry>>>,
-    last_ocr_text: &SharedText,
-    gate: AutoTextGate<'_>,
-    cfg: &crate::models::config::AppConfig,
-    gen: Generation,
-    generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-) -> anyhow::Result<()> {
-    let winrt_tag = resolve_ocr_winrt_tag(&cfg.translation.source_lang)?;
-
-    let Some(source) =
-        auto_ocr_source(app, frame, winrt_tag, last_ocr_text, gate, gen, generation).await?
-    else {
-        return Ok(());
-    };
-
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        anyhow::bail!("Generation changed, aborting stale pipeline");
-    }
-
-    emit_status(app, "translating", gen);
-
-    let context_entries = context.lock().await.clone();
-    let (glossary_appendix, glossary_digest) = glossary_for_source(&source.text, cfg);
-    let translator = OnlineTranslator::new().on_trial_quota(super::trial::quota_reporter(app));
-    let app_clone = app.clone();
-    let generation_for_chunk = generation.clone();
-    let started = std::time::Instant::now();
-    // What the panel has shown, kept for a trial stream that fails midway.
-    let mut streamed = String::new();
-
-    let outcome = translator
-        .translate_with_cache_and_glossary(
-            &source.text,
-            &context_entries,
-            &cfg.api,
-            &cfg.translation.source_lang,
-            &cfg.translation.target_lang,
-            &TranslationMode::Speed,
-            glossary_appendix.as_deref(),
-            &glossary_digest,
-            StreamObserver {
-                on_chunk: |chunk: &str| {
-                    if generation_for_chunk.load(std::sync::atomic::Ordering::SeqCst) == gen {
-                        streamed.push_str(chunk);
-                        emit_chunk(&app_clone, chunk, gen);
-                    }
-                },
-                is_current: || generation.load(std::sync::atomic::Ordering::SeqCst) == gen,
-            },
-        )
-        .await;
-    let (translated, latency_ms) = match outcome {
-        Ok(translation) => translation,
-        Err(error) => {
-            if let Some(partial) = super::trial::partial_translation(&error, &streamed) {
-                if generation.load(std::sync::atomic::Ordering::SeqCst) == gen {
-                    emit_incomplete_trial_result(
-                        app,
-                        &source.text,
-                        partial,
-                        winrt_tag,
-                        cfg,
-                        started,
-                        gen,
-                    );
-                    return Ok(());
-                }
-            }
-            return Err(error.context("Translation failed"));
-        }
-    };
-
-    if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-        anyhow::bail!("Generation changed during translation, discarding result");
-    }
-
-    {
-        let mut ctx = context.lock().await;
-        if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-            anyhow::bail!("Generation changed before context update");
-        }
-        push_bounded_context(
-            &mut ctx,
-            source.text.clone(),
-            translated.clone(),
-            cfg.translation.context_size,
-        );
-    }
-
-    {
-        let mut last = last_ocr_text.lock().await;
-        if generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
-            anyhow::bail!("Generation changed before OCR baseline update");
-        }
-        *last = Some(source.key.clone());
-    }
-
-    let result = TranslationResult {
-        source: source.text,
-        target: translated,
-        ocr_engine: format!("winrt-{winrt_tag}"),
-        translation_engine: "speed".to_string(),
-        provider_label: cfg.api.provider.to_string(),
-        latency_ms,
-        generation: gen,
-        trial: cfg.api.provider == RemoteProviderId::Trial,
-        incomplete: false,
-    };
-
-    let _ = app.emit("translation-result", &result);
-    emit_status(app, "done", gen);
-
-    Ok(())
-}
-
 /// Return the most recent captured screenshot as a base64 PNG data URL,
 /// or null if no screenshot has been taken yet.
 #[tauri::command]
 pub async fn get_last_screenshot(state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let guard = state.last_screenshot_raw.lock().await;
-    match guard.as_ref() {
-        None => Ok(None),
-        Some((raw, w, h)) => {
-            let mut png_bytes: Vec<u8> = Vec::new();
-            {
-                use image::codecs::png::PngEncoder;
-                use image::ImageEncoder;
-                let enc = PngEncoder::new(&mut png_bytes);
-                enc.write_image(raw, *w, *h, image::ColorType::Rgba8)
-                    .map_err(|e| e.to_string())?;
-            }
-            use base64::Engine;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-            Ok(Some(format!("data:image/png;base64,{b64}")))
+    let frame = state.last_screenshot_raw.lock().await.clone();
+    let Some(frame) = frame else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        let rgba = frame.to_rgba_raw();
+        let mut png_bytes: Vec<u8> = Vec::new();
+        {
+            use image::codecs::png::PngEncoder;
+            use image::ImageEncoder;
+            let enc = PngEncoder::new(&mut png_bytes);
+            enc.write_image(&rgba, frame.width, frame.height, image::ColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
         }
-    }
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        Ok(Some(format!("data:image/png;base64,{b64}")))
+    })
+    .await
+    .map_err(|e| format!("Screenshot encode task panicked: {e}"))?
 }
 
 #[cfg(test)]

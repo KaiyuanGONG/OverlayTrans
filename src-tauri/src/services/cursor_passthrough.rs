@@ -143,13 +143,47 @@ fn should_apply_ignore_state(previous: Option<bool>, desired: bool) -> bool {
     previous != Some(desired)
 }
 
+const IDLE_REFRESH_TICKS: u8 = 30; // ~240ms at 8ms polling
+
+#[derive(Default)]
+struct IdlePollGuard {
+    last_cursor: Option<(i32, i32)>,
+    last_locked: bool,
+    was_mouse_down: bool,
+    idle_ticks: u8,
+}
+
+impl IdlePollGuard {
+    fn on_mouse_down(&mut self) {
+        self.was_mouse_down = true;
+    }
+
+    fn should_skip(&mut self, cursor: (i32, i32), locked: bool) -> bool {
+        if self.last_cursor == Some(cursor)
+            && self.last_locked == locked
+            && !self.was_mouse_down
+            && self.idle_ticks < IDLE_REFRESH_TICKS
+        {
+            self.idle_ticks += 1;
+            return true;
+        }
+        self.last_cursor = Some(cursor);
+        self.last_locked = locked;
+        self.was_mouse_down = false;
+        self.idle_ticks = 0;
+        false
+    }
+}
+
 pub async fn start_polling(app: AppHandle) {
     let mut last_ignore_state = None;
     let mut last_translation_ignore = None;
+    let mut poll_guard = IdlePollGuard::default();
     loop {
         tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
 
         if mouse_button_down() {
+            poll_guard.on_mouse_down();
             continue;
         }
 
@@ -158,9 +192,13 @@ pub async fn start_polling(app: AppHandle) {
             None => continue,
         };
 
+        let locked = LOCK_TRANSLATION_PASSTHROUGH.load(Ordering::Relaxed);
+        if poll_guard.should_skip(cursor_physical, locked) {
+            continue;
+        }
+
         // 1) TranslationPanel click-through lock handling
         if let Some(trans_win) = app.get_webview_window("translation") {
-            let locked = LOCK_TRANSLATION_PASSTHROUGH.load(Ordering::Relaxed);
             if !locked {
                 if last_translation_ignore == Some(true)
                     && trans_win.set_ignore_cursor_events(false).is_ok()
@@ -271,7 +309,8 @@ fn mouse_button_down() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        cursor_near_window, should_apply_ignore_state, should_intercept_at, ARM_MARGIN_PX,
+        cursor_near_window, should_apply_ignore_state, should_intercept_at, IdlePollGuard,
+        ARM_MARGIN_PX, IDLE_REFRESH_TICKS,
     };
     use crate::services::overlay_metrics::{BORDER_PX, EDGE_PX, HANDLE_PX, TITLE_H};
 
@@ -376,5 +415,37 @@ mod tests {
             ARM_MARGIN_PX
         ));
         assert!(!cursor_near_window(900, 60, 200, 120, 1.0, ARM_MARGIN_PX));
+    }
+
+    #[test]
+    fn idle_poll_guard_skips_stationary_ticks_up_to_refresh_threshold() {
+        let mut guard = IdlePollGuard::default();
+        assert!(!guard.should_skip((100, 200), false));
+        for _ in 0..IDLE_REFRESH_TICKS {
+            assert!(guard.should_skip((100, 200), false));
+        }
+        // Periodic refresh after threshold, then skips again.
+        assert!(!guard.should_skip((100, 200), false));
+        assert!(guard.should_skip((100, 200), false));
+    }
+
+    #[test]
+    fn idle_poll_guard_wakes_on_move_lock_change_or_mouse_release() {
+        let mut guard = IdlePollGuard::default();
+        assert!(!guard.should_skip((10, 20), false));
+        assert!(guard.should_skip((10, 20), false));
+
+        // Cursor movement evaluates immediately.
+        assert!(!guard.should_skip((11, 20), false));
+        assert!(guard.should_skip((11, 20), false));
+
+        // Lock toggle evaluates immediately.
+        assert!(!guard.should_skip((11, 20), true));
+        assert!(guard.should_skip((11, 20), true));
+
+        // Mouse release after a drag/resize evaluates immediately.
+        guard.on_mouse_down();
+        assert!(!guard.should_skip((11, 20), true));
+        assert!(guard.should_skip((11, 20), true));
     }
 }

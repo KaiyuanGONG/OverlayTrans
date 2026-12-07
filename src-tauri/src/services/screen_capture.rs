@@ -15,6 +15,12 @@ pub struct CapturedFrame {
     pub height: u32,
 }
 
+impl AsRef<[u8]> for CapturedFrame {
+    fn as_ref(&self) -> &[u8] {
+        &self.bgra
+    }
+}
+
 impl CapturedFrame {
     pub fn from_bgra(bgra: Vec<u8>, width: u32, height: u32) -> Result<Self> {
         let expected = (width as usize)

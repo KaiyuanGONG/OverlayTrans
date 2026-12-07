@@ -105,7 +105,7 @@ this itself because it gets no mouse events over the click-through centre.
 | `commands/ocr.rs` | WinRT OCR self-test and language-pack check |
 | `commands/translate.rs` | Text and image API credential tests |
 | `commands/trial.rs` | Free trial: availability, redeem, usage, refused tokens, Auto-mode pause |
-| `models/config.rs` | Canonical config v4, provider presets, private legacy migration DTOs |
+| `models/config.rs` | Canonical config v4, provider presets, v3 → v4 schema upgrade |
 | `models/translation.rs` | Event payloads and context entries |
 | `models/ocr_result.rs` | OCR result type |
 | `services/mod.rs` | `AppState`, generation counter, config persistence |
@@ -133,7 +133,7 @@ this itself because it gets no mouse events over the click-through centre.
 | `main.tsx`, `App.tsx` | One bundle; picks the view from the window label and applies `config-updated` |
 | `windows/CaptureOverlay.tsx` | Capture box, trigger controls, resize handles, inset measurement |
 | `windows/TranslationPanel.tsx` | Generation-aware streaming output, history, warnings and errors |
-| `windows/SettingsPanel.tsx` | Tabs: Trigger, Display, Capture, Translation (incl. Local model/runtime), API, About |
+| `windows/SettingsPanel.tsx`, `windows/settings/` | Tabs: Trigger, Display, Capture, Translation (incl. Local model/runtime), API, About |
 | `windows/Onboarding.tsx` | Four-step first-run guide, including the region choice and a connection test |
 | `components/WarningBanner.tsx` | Inline warning banner |
 | `components/TrialSection.tsx` | Free trial in the API tab: terms, redeem code, token ID, today's allowance with the code's total and end date, an ended token |
@@ -169,9 +169,9 @@ this itself because it gets no mouse events over the click-through centre.
 
 ## Configuration
 
-Stored as JSON at `%APPDATA%\OverlayTrans\config.json`; config version 4. Old files are migrated
-through private legacy DTOs and saved back in the canonical schema. The v3 → v4 step moves a capture
-frame hue still at the old red default (0) to the new cyan default (188), once.
+Stored as JSON at `%APPDATA%\OverlayTrans\config.json`; config version 4. Canonical v3 files are
+upgraded on load and saved back in the v4 schema (schemas older than v3 are rejected). The
+v3 → v4 step moves a capture frame hue still at the old red default (0) to the new cyan default (188), once.
 
 - Modes: `speed`, `quality`, `local`; trigger: `manual`, `auto`
 - Remote provider IDs: `deepseek`, `qwen` (region `domestic` / `international`), `zhipu`, `gemini`, `groq`, `openai`, `custom`, and `trial` in builds with a trial gateway
@@ -181,7 +181,7 @@ frame hue still at the old red default (0) to the new cyan default (188), once.
 - Image profile (`api.vision`): `follow_text` or `separate` (own provider, model and key)
 - Source languages: `en`, `ja`, `zh` (`auto` is rejected on the OCR path); target languages: `zh`, `en`, `ja`
 - Local backend IDs: `bundled_llama_cpp`, `custom_loopback`
-- Local model IDs: `qwen3_4b`, `qwen3_8b` (`custom` is reserved in the schema but not selectable)
+- Local model IDs: `qwen3_1_7b`, `qwen3_4b`, `qwen3_8b` (`custom` is reserved in the schema but not selectable)
 - UI theme: `system`, `light`, `dark` (UI-only preference, no pipeline side effects)
 - UI region (`ui.region`): `auto`, `cn`, `intl`. A UI-only preference chosen during onboarding;
   `auto` is resolved on the frontend from the system time zone. With `cn`, provider lists are split
@@ -200,7 +200,7 @@ API keys live only in this file (plus the optional git-ignored developer key fil
 - The server binds `127.0.0.1` on a free port with `--ctx-size 2048` and half the logical cores
   (1–4 threads); it is healthy once `/health` answers, and it is stopped on mode changes, Local
   setting changes, model deletion and app exit.
-- Models: `Qwen/Qwen3-4B-GGUF` and `Qwen/Qwen3-8B-GGUF` (Q4_K_M), pinned by revision, size and
+- Models: `ggml-org/Qwen3-1.7B-GGUF`, `Qwen/Qwen3-4B-GGUF`, and `Qwen/Qwen3-8B-GGUF` (Q4_K_M), pinned by revision, size and
   SHA-256, downloaded only on request into the app data directory.
 - Download sources: in mainland China the ModelScope copy of the repository is tried first, with
   Hugging Face as the fallback. Both serve byte-identical files, and the size and SHA-256 checks

@@ -1304,13 +1304,15 @@ mod tests {
             async move {
                 let mut chunks = Vec::new();
                 let outcome = translator
-                    .translate_with_cache(
+                    .translate_with_cache_and_glossary(
                         &text,
                         &[],
                         &api,
                         &SourceLang::En,
                         &TargetLang::Zh,
                         &TranslationMode::Speed,
+                        None,
+                        "",
                         StreamObserver {
                             on_chunk: |chunk: &str| chunks.push(chunk.to_string()),
                             is_current: || true,

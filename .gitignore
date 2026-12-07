@@ -21,7 +21,16 @@ src-tauri/binaries/
 .env.local
 .envrc
 
+# AI assistant / tooling scratch (never publish)
+.claude/
+.superpowers/
+.codex/
+
 # OverlayTrans private files (developer-only, not for public repo)
 _docs/
 config.json
 .overlaytrans.local.json
+
+# CodeGraph / ProjectMem local indexes
+.codegraph/
+.projectmem/

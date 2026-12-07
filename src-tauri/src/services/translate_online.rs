@@ -513,99 +513,14 @@ impl TranslateCache {
     }
 }
 
-/// Composite cache key for translation results.
-/// Includes all semantic fields that affect translation output.
-/// For Quality mode, `image_digest` replaces `normalized_source` as the primary key.
-#[derive(Hash, Eq, PartialEq, Clone)]
-struct CompositeCacheKey {
-    normalized_source: String,
-    source_lang: String,
-    target_lang: String,
-    provider: String,
-    endpoint: String,
-    model: String,
-    mode: String,
-    prompt_version: String,
-    context_digest: String,
-    glossary_digest: String,
-    /// Hex-encoded SHA-256 of the image bytes. Empty for Speed mode.
-    image_digest: String,
-}
-
 /// System prompt version — bump when prompt text changes to invalidate cache.
 const PROMPT_VERSION: &str = "v2";
 
-#[cfg(test)]
-fn build_composite_cache_key(
-    source: &str,
-    target_lang: &TargetLang,
-    api_config: &ApiConfig,
-    mode: &crate::models::config::TranslationMode,
-    context: &[ContextEntry],
-) -> Option<CompositeCacheKey> {
-    build_resolved_composite_cache_key(
-        source,
-        &SourceLang::En,
-        target_lang,
-        api_config,
-        &api_config.effective_base_url(),
-        &api_config.effective_text_model(),
-        mode,
-        context,
-        None,
-    )
-}
-
-/// Quality-mode cache key builder: uses image_digest instead of source text.
-#[cfg(test)]
-fn build_quality_composite_cache_key(
-    image_digest: &str,
-    target_lang: &TargetLang,
-    api_config: &ApiConfig,
-    context: &[ContextEntry],
-) -> Option<CompositeCacheKey> {
-    build_resolved_composite_cache_key(
-        "",
-        &SourceLang::En,
-        target_lang,
-        api_config,
-        &api_config.effective_base_url(),
-        &api_config.effective_vlm_model(),
-        &crate::models::config::TranslationMode::Quality,
-        context,
-        Some(image_digest),
-    )
-}
-
-#[cfg(test)]
+/// Build composite cache key string for translation results.
+/// Includes all semantic fields that affect translation output.
+/// For Quality mode, `image_digest` replaces `normalized_source` as the primary key.
 #[allow(clippy::too_many_arguments)]
-fn build_resolved_composite_cache_key(
-    source: &str,
-    source_lang: &SourceLang,
-    target_lang: &TargetLang,
-    api_config: &ApiConfig,
-    endpoint: &str,
-    model: &str,
-    mode: &crate::models::config::TranslationMode,
-    context: &[ContextEntry],
-    image_digest: Option<&str>,
-) -> Option<CompositeCacheKey> {
-    build_resolved_composite_cache_key_with_glossary(
-        source,
-        source_lang,
-        target_lang,
-        api_config,
-        endpoint,
-        model,
-        mode,
-        context,
-        "",
-        image_digest,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_resolved_composite_cache_key_with_glossary(
+fn build_cache_key(
     source: &str,
     source_lang: &SourceLang,
     target_lang: &TargetLang,
@@ -616,7 +531,7 @@ fn build_resolved_composite_cache_key_with_glossary(
     context: &[ContextEntry],
     glossary_digest: &str,
     image_digest: Option<&str>,
-) -> Option<CompositeCacheKey> {
+) -> Option<String> {
     let mode_str = match mode {
         crate::models::config::TranslationMode::Speed => "speed",
         crate::models::config::TranslationMode::Quality => "quality",
@@ -625,18 +540,17 @@ fn build_resolved_composite_cache_key_with_glossary(
 
     // Quality mode: image_digest is the primary key; source text is optional.
     // Speed mode: source text is required; image_digest is empty.
-    let img = image_digest.unwrap_or("").to_string();
+    let img = image_digest.unwrap_or("");
     let normalized = normalize_cache_key(source);
 
     if mode_str == "quality" {
         if img.is_empty() {
-            return None; // Quality requires an image digest
+            return None;
         }
     } else if normalized.is_empty() {
-        return None; // Speed requires source text
+        return None;
     }
 
-    // Context digest: hash of recent context entries
     let context_digest = if context.is_empty() {
         "empty".to_string()
     } else {
@@ -650,36 +564,20 @@ fn build_resolved_composite_cache_key_with_glossary(
         format!("{:016x}", hasher.finish())
     };
 
-    Some(CompositeCacheKey {
-        normalized_source: normalized,
-        source_lang: source_lang.wire_id().to_string(),
-        target_lang: target_lang.wire_id().to_string(),
-        provider: api_config.provider.as_wire_id().to_string(),
-        endpoint: endpoint.trim_end_matches('/').to_string(),
-        model: model.to_string(),
-        mode: mode_str.to_string(),
-        prompt_version: PROMPT_VERSION.to_string(),
-        context_digest,
-        glossary_digest: glossary_digest.to_string(),
-        image_digest: img,
-    })
-}
-
-fn composite_key_to_string(key: &CompositeCacheKey) -> String {
-    format!(
+    Some(format!(
         "{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
-        key.normalized_source,
-        key.source_lang,
-        key.target_lang,
-        key.provider,
-        key.endpoint,
-        key.model,
-        key.mode,
-        key.prompt_version,
-        key.context_digest,
-        key.glossary_digest,
-        key.image_digest,
-    )
+        normalized,
+        source_lang.wire_id(),
+        target_lang.wire_id(),
+        api_config.provider.as_wire_id(),
+        endpoint.trim_end_matches('/'),
+        model,
+        mode_str,
+        PROMPT_VERSION,
+        context_digest,
+        glossary_digest,
+        img,
+    ))
 }
 
 /// Normalize source text for cache key: trim + collapse whitespace + CJK de-space.
@@ -872,10 +770,6 @@ fn image_url_payload_with_mime(provider: &ProviderId, image_bytes: &[u8], mime: 
         ProviderId::Zhipu => encoded,
         _ => format!("data:{mime};base64,{encoded}"),
     }
-}
-
-fn image_url_payload(provider: &ProviderId, image_png: &[u8]) -> String {
-    image_url_payload_with_mime(provider, image_png, "image/png")
 }
 
 // ── Request errors ────────────────────────────────────────────────────────
@@ -1249,6 +1143,83 @@ impl SseParser {
     }
 }
 
+/// Shared SSE stream consumer for OpenAI-compatible and loopback llama.cpp streams.
+pub(crate) async fn consume_sse_stream<F, G>(
+    response: reqwest::Response,
+    observer: &mut StreamObserver<F, G>,
+    read_err_ctx: &str,
+    stale_msg: &str,
+) -> Result<String>
+where
+    F: FnMut(&str),
+    G: Fn() -> bool,
+{
+    use futures_util::StreamExt;
+    let mut stream = response.bytes_stream();
+    let mut parser = SseParser::default();
+
+    while let Some(chunk_result) = stream.next().await {
+        if !(observer.is_current)() {
+            anyhow::bail!("{stale_msg}");
+        }
+        let chunk = chunk_result.with_context(|| read_err_ctx.to_string())?;
+        for content in parser.push(&chunk)? {
+            if !(observer.is_current)() {
+                anyhow::bail!("{stale_msg}");
+            }
+            (observer.on_chunk)(&content);
+        }
+        if parser.done {
+            break;
+        }
+    }
+
+    if !(observer.is_current)() {
+        anyhow::bail!("{stale_msg}");
+    }
+    let (result, tail_chunks) = parser.finish()?;
+    for content in tail_chunks {
+        if !(observer.is_current)() {
+            anyhow::bail!("{stale_msg}");
+        }
+        (observer.on_chunk)(&content);
+    }
+    Ok(result)
+}
+
+async fn cache_get<F, G>(
+    key: Option<&str>,
+    observer: &mut StreamObserver<F, G>,
+) -> Result<Option<String>>
+where
+    F: FnMut(&str),
+    G: Fn() -> bool,
+{
+    let Some(key) = key else { return Ok(None) };
+    let cached = get_cache().lock().await.get(key);
+    if let Some(result) = cached {
+        if !(observer.is_current)() {
+            anyhow::bail!("Translation generation is stale");
+        }
+        (observer.on_chunk)(&result);
+        return Ok(Some(result));
+    }
+    Ok(None)
+}
+
+async fn cache_put<G: Fn() -> bool>(key: Option<&str>, result: &str, is_current: &G) -> Result<()> {
+    if let Some(key) = key {
+        if !result.is_empty() {
+            let mut cache = get_cache().lock().await;
+            if !is_current() {
+                anyhow::bail!("Translation generation is stale");
+            }
+            cache.put(key.to_string(), result.to_string());
+        }
+    }
+    Ok(())
+}
+
 // ── OnlineTranslator ──────────────────────────────────────────────────────
 
 /// Receives the trial allowance that the gateway reports with an answer.
@@ -1381,68 +1352,58 @@ impl OnlineTranslator {
         Ok((translated, latency_ms))
     }
 
-    /// Streaming translation: SSE chunks parsed and forwarded via callback.
-    ///
-    /// `on_chunk` is called for each incremental text fragment.
-    /// Returns (full_translated_text, latency_ms).
-    #[cfg(test)]
-    pub async fn translate_stream<F>(
-        &self,
-        text: &str,
-        context: &[ContextEntry],
-        api_config: &ApiConfig,
-        source_lang: &SourceLang,
-        target_lang: &TargetLang,
-        on_chunk: F,
-    ) -> Result<(String, u64)>
-    where
-        F: FnMut(&str),
-    {
-        let resolved = self.resolve_credentials(api_config)?;
-        let mut observer = StreamObserver {
-            on_chunk,
-            is_current: || true,
-        };
-        self.translate_stream_resolved_with_glossary(
-            text,
-            context,
-            api_config,
-            source_lang,
-            target_lang,
-            None,
-            &resolved,
-            &mut observer,
-        )
-        .await
-    }
-
     #[allow(clippy::too_many_arguments)]
-    #[cfg(test)]
-    async fn translate_stream_resolved<F, G>(
+    async fn send_chat_stream<F, G>(
         &self,
-        text: &str,
-        context: &[ContextEntry],
-        api_config: &ApiConfig,
+        provider: &ProviderId,
+        messages: Vec<ChatMessage>,
         source_lang: &SourceLang,
         target_lang: &TargetLang,
+        glossary_appendix: Option<&str>,
         resolved: &ResolvedCredentials,
         observer: &mut StreamObserver<F, G>,
+        read_err_ctx: &str,
     ) -> Result<(String, u64)>
     where
         F: FnMut(&str),
         G: Fn() -> bool,
     {
-        self.translate_stream_resolved_with_glossary(
-            text,
-            context,
-            api_config,
-            source_lang,
-            target_lang,
-            None,
-            resolved,
+        if *provider == ProviderId::Trial {
+            let body = build_chat_request(&ProviderId::Trial, &resolved.model, messages, true);
+            return self
+                .translate_trial_request_stream(
+                    body,
+                    source_lang,
+                    target_lang,
+                    glossary_appendix,
+                    resolved,
+                    observer,
+                )
+                .await;
+        }
+        let start = Instant::now();
+        let body = build_chat_request(provider, &resolved.model, messages, true);
+        let url = build_chat_url(&resolved.base_url).map_err(|e| anyhow::anyhow!(e))?;
+        let mut request = self.client.post(&url).json(&body);
+        if !resolved.api_key.is_empty() {
+            request = request.bearer_auth(&resolved.api_key);
+        }
+
+        let response = request.send().await.map_err(send_error)?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(api_status_error(status, &body));
+        }
+
+        let result = consume_sse_stream(
+            response,
             observer,
+            read_err_ctx,
+            "Translation generation is stale",
         )
-        .await
+        .await?;
+        Ok((result, start.elapsed().as_millis() as u64))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1461,78 +1422,24 @@ impl OnlineTranslator {
         F: FnMut(&str),
         G: Fn() -> bool,
     {
-        if api_config.provider == ProviderId::Trial {
-            let context = &context[context.len().saturating_sub(trial::MAX_CONTEXT_PAIRS)..];
-            let messages =
-                self.build_messages(text, context, source_lang, target_lang, glossary_appendix);
-            let body = build_chat_request(&ProviderId::Trial, &resolved.model, messages, true);
-            return self
-                .translate_trial_request_stream(
-                    body,
-                    source_lang,
-                    target_lang,
-                    glossary_appendix,
-                    resolved,
-                    observer,
-                )
-                .await;
-        }
-        let start = Instant::now();
-        let api_key = &resolved.api_key;
-        let base_url = &resolved.base_url;
-        let model = &resolved.model;
-
+        let context = if api_config.provider == ProviderId::Trial {
+            &context[context.len().saturating_sub(trial::MAX_CONTEXT_PAIRS)..]
+        } else {
+            context
+        };
         let messages =
             self.build_messages(text, context, source_lang, target_lang, glossary_appendix);
-        let body = build_chat_request(&api_config.provider, model, messages, true);
-
-        let url = build_chat_url(base_url).map_err(|e| anyhow::anyhow!(e))?;
-        let mut request = self.client.post(&url).json(&body);
-
-        if !api_key.is_empty() {
-            request = request.bearer_auth(api_key);
-        }
-
-        let response = request.send().await.map_err(send_error)?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(api_status_error(status, &body));
-        }
-
-        use futures_util::StreamExt;
-        let mut stream = response.bytes_stream();
-        let mut parser = SseParser::default();
-
-        while let Some(chunk_result) = stream.next().await {
-            if !(observer.is_current)() {
-                anyhow::bail!("Translation generation is stale");
-            }
-            let chunk = chunk_result.context("Stream read error")?;
-            for content in parser.push(&chunk)? {
-                if !(observer.is_current)() {
-                    anyhow::bail!("Translation generation is stale");
-                }
-                (observer.on_chunk)(&content);
-            }
-            if parser.done {
-                break;
-            }
-        }
-
-        if !(observer.is_current)() {
-            anyhow::bail!("Translation generation is stale");
-        }
-        let latency_ms = start.elapsed().as_millis() as u64;
-        let (result, tail_chunks) = parser.finish()?;
-        for content in tail_chunks {
-            if !(observer.is_current)() {
-                anyhow::bail!("Translation generation is stale");
-            }
-            (observer.on_chunk)(&content);
-        }
-        Ok((result, latency_ms))
+        self.send_chat_stream(
+            &api_config.provider,
+            messages,
+            source_lang,
+            target_lang,
+            glossary_appendix,
+            resolved,
+            observer,
+            "Stream read error",
+        )
+        .await
     }
 
     /// Streaming translation through the free-trial gateway (shared by text and vision).
@@ -1643,39 +1550,7 @@ impl OnlineTranslator {
     }
 
     /// Translate with LRU cache lookup. On cache miss, calls streaming translate.
-    /// Cache key includes all semantic fields: source, target, provider,
-    /// endpoint, model, mode, prompt version, context digest.
     /// On cache hit, calls `on_chunk` with full text for UI consistency.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn translate_with_cache<F, G>(
-        &self,
-        text: &str,
-        context: &[ContextEntry],
-        api_config: &ApiConfig,
-        source_lang: &SourceLang,
-        target_lang: &TargetLang,
-        mode: &crate::models::config::TranslationMode,
-        observer: StreamObserver<F, G>,
-    ) -> Result<(String, u64)>
-    where
-        F: FnMut(&str),
-        G: Fn() -> bool,
-    {
-        self.translate_with_cache_and_glossary(
-            text,
-            context,
-            api_config,
-            source_lang,
-            target_lang,
-            mode,
-            None,
-            "",
-            observer,
-        )
-        .await
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn translate_with_cache_and_glossary<F, G>(
         &self,
@@ -1694,7 +1569,7 @@ impl OnlineTranslator {
         G: Fn() -> bool,
     {
         let resolved = self.resolve_credentials(api_config)?;
-        let cache_key_str = build_resolved_composite_cache_key_with_glossary(
+        let cache_key = build_cache_key(
             text,
             source_lang,
             target_lang,
@@ -1705,25 +1580,12 @@ impl OnlineTranslator {
             context,
             glossary_digest,
             None,
-        )
-        .map(|key| composite_key_to_string(&key));
+        );
 
-        // Check cache first
-        if let Some(ref key) = cache_key_str {
-            let mut cache = get_cache().lock().await;
-            if let Some(cached) = cache.get(key) {
-                let result = cached.clone();
-                drop(cache);
-                if !(observer.is_current)() {
-                    anyhow::bail!("Translation generation is stale");
-                }
-                // Emit full text as a single chunk for UI streaming consistency
-                (observer.on_chunk)(&result);
-                return Ok((result, 0));
-            }
+        if let Some(cached) = cache_get(cache_key.as_deref(), &mut observer).await? {
+            return Ok((cached, 0));
         }
 
-        // Cache miss — do streaming translation
         let (result, latency_ms) = self
             .translate_stream_resolved_with_glossary(
                 text,
@@ -1737,17 +1599,7 @@ impl OnlineTranslator {
             )
             .await?;
 
-        // Only write cache on successful completion with non-empty result
-        if let Some(key) = cache_key_str {
-            if !result.is_empty() {
-                let mut cache = get_cache().lock().await;
-                if !(observer.is_current)() {
-                    anyhow::bail!("Translation generation is stale");
-                }
-                cache.put(key, result.clone());
-            }
-        }
-
+        cache_put(cache_key.as_deref(), &result, &observer.is_current).await?;
         Ok((result, latency_ms))
     }
 
@@ -1847,36 +1699,6 @@ impl OnlineTranslator {
 
     /// VLM streaming translation with LRU cache.
     /// Quality mode: image_digest is the primary cache key; no OCR source text needed.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn translate_vlm_with_cache<F, G>(
-        &self,
-        image_png: &[u8],
-        image_digest: &str,
-        context: &[ContextEntry],
-        api_config: &ApiConfig,
-        source_lang: &SourceLang,
-        target_lang: &TargetLang,
-        observer: StreamObserver<F, G>,
-    ) -> Result<(String, u64)>
-    where
-        F: FnMut(&str),
-        G: Fn() -> bool,
-    {
-        self.translate_vlm_with_cache_mime(
-            image_png,
-            "image/png",
-            image_digest,
-            context,
-            api_config,
-            source_lang,
-            target_lang,
-            None,
-            observer,
-        )
-        .await
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn translate_vlm_with_cache_mime<F, G>(
         &self,
@@ -1901,63 +1723,50 @@ impl OnlineTranslator {
             );
         }
         let resolved = self.resolve_vlm_credentials(api_config)?;
-        let model = &resolved.model;
-
-        let cache_key_str = build_resolved_composite_cache_key_with_glossary(
+        let cache_key = build_cache_key(
             "",
             source_lang,
             target_lang,
             api_config,
             &resolved.base_url,
-            model,
+            &resolved.model,
             &crate::models::config::TranslationMode::Quality,
             context,
             "",
             Some(image_digest),
-        )
-        .map(|key| composite_key_to_string(&key));
+        );
 
-        // Check cache first
-        if let Some(ref key) = cache_key_str {
-            let mut cache = get_cache().lock().await;
-            if let Some(cached) = cache.get(key) {
-                let result = cached.clone();
-                drop(cache);
-                if !(observer.is_current)() {
-                    anyhow::bail!("Translation generation is stale");
-                }
-                (observer.on_chunk)(&result);
-                return Ok((result, 0));
-            }
+        if let Some(cached) = cache_get(cache_key.as_deref(), &mut observer).await? {
+            return Ok((cached, 0));
         }
 
         let image_url = image_url_payload_with_mime(&api_config.provider, image_bytes, image_mime);
-
-        // Cache miss — do streaming VLM translation
+        let ctx_slice = if api_config.provider == ProviderId::Trial {
+            &context[context.len().saturating_sub(trial::MAX_CONTEXT_PAIRS)..]
+        } else {
+            context
+        };
+        let messages = self.build_vlm_messages(
+            &image_url,
+            ctx_slice,
+            source_lang,
+            target_lang,
+            glossary_appendix,
+        );
         let (result, latency_ms) = self
-            .translate_vlm_stream_resolved(
-                &image_url,
-                context,
-                api_config,
+            .send_chat_stream(
+                &api_config.provider,
+                messages,
                 source_lang,
                 target_lang,
                 glossary_appendix,
                 &resolved,
                 &mut observer,
+                "VLM stream read error",
             )
             .await?;
 
-        // Only write cache on successful completion
-        if let Some(key) = cache_key_str {
-            if !result.is_empty() {
-                let mut cache = get_cache().lock().await;
-                if !(observer.is_current)() {
-                    anyhow::bail!("Translation generation is stale");
-                }
-                cache.put(key, result.clone());
-            }
-        }
-
+        cache_put(cache_key.as_deref(), &result, &observer.is_current).await?;
         Ok((result, latency_ms))
     }
 
@@ -1982,11 +1791,17 @@ impl OnlineTranslator {
             );
         }
         let resolved = resolve_credentials_for_model(api_config, None, ModelPurpose::Vision)?;
-        let image_url = image_url_payload(&api_config.provider, image_png);
-        self.translate_vlm_stream_resolved(
-            &image_url,
-            context,
-            api_config,
+        let image_url = image_url_payload_with_mime(&api_config.provider, image_png, "image/png");
+        let ctx_slice = if api_config.provider == ProviderId::Trial {
+            &context[context.len().saturating_sub(trial::MAX_CONTEXT_PAIRS)..]
+        } else {
+            context
+        };
+        let messages =
+            self.build_vlm_messages(&image_url, ctx_slice, source_lang, target_lang, None);
+        self.send_chat_stream(
+            &api_config.provider,
+            messages,
             source_lang,
             target_lang,
             None,
@@ -1995,109 +1810,9 @@ impl OnlineTranslator {
                 on_chunk: |_chunk: &str| {},
                 is_current: || true,
             },
+            "VLM stream read error",
         )
         .await
-    }
-
-    /// Internal: streaming VLM translation with resolved credentials.
-    #[allow(clippy::too_many_arguments)]
-    async fn translate_vlm_stream_resolved<F, G>(
-        &self,
-        image_data_url: &str,
-        context: &[ContextEntry],
-        api_config: &ApiConfig,
-        source_lang: &SourceLang,
-        target_lang: &TargetLang,
-        glossary_appendix: Option<&str>,
-        resolved: &ResolvedCredentials,
-        observer: &mut StreamObserver<F, G>,
-    ) -> Result<(String, u64)>
-    where
-        F: FnMut(&str),
-        G: Fn() -> bool,
-    {
-        if api_config.provider == ProviderId::Trial {
-            let context = &context[context.len().saturating_sub(trial::MAX_CONTEXT_PAIRS)..];
-            let messages = self.build_vlm_messages(
-                image_data_url,
-                context,
-                source_lang,
-                target_lang,
-                glossary_appendix,
-            );
-            let body = build_chat_request(&ProviderId::Trial, &resolved.model, messages, true);
-            return self
-                .translate_trial_request_stream(
-                    body,
-                    source_lang,
-                    target_lang,
-                    glossary_appendix,
-                    resolved,
-                    observer,
-                )
-                .await;
-        }
-        let start = Instant::now();
-        let api_key = &resolved.api_key;
-        let base_url = &resolved.base_url;
-        let model = &resolved.model;
-
-        let messages = self.build_vlm_messages(
-            image_data_url,
-            context,
-            source_lang,
-            target_lang,
-            glossary_appendix,
-        );
-        let body = build_chat_request(&api_config.provider, model, messages, true);
-
-        let url = build_chat_url(base_url).map_err(|e| anyhow::anyhow!(e))?;
-        let mut request = self.client.post(&url).json(&body);
-
-        if !api_key.is_empty() {
-            request = request.bearer_auth(api_key);
-        }
-
-        let response = request.send().await.map_err(send_error)?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(api_status_error(status, &body));
-        }
-
-        use futures_util::StreamExt;
-        let mut stream = response.bytes_stream();
-        let mut parser = SseParser::default();
-
-        while let Some(chunk_result) = stream.next().await {
-            if !(observer.is_current)() {
-                anyhow::bail!("Translation generation is stale");
-            }
-            let chunk = chunk_result.context("VLM stream read error")?;
-            for content in parser.push(&chunk)? {
-                if !(observer.is_current)() {
-                    anyhow::bail!("Translation generation is stale");
-                }
-                (observer.on_chunk)(&content);
-            }
-            if parser.done {
-                break;
-            }
-        }
-
-        if !(observer.is_current)() {
-            anyhow::bail!("Translation generation is stale");
-        }
-        let latency_ms = start.elapsed().as_millis() as u64;
-        let (result, tail_chunks) = parser.finish()?;
-        for content in tail_chunks {
-            if !(observer.is_current)() {
-                anyhow::bail!("Translation generation is stale");
-            }
-            (observer.on_chunk)(&content);
-        }
-        Ok((result, latency_ms))
     }
 }
 
@@ -2352,27 +2067,124 @@ mod tests {
         assert!(parser.finish().is_err());
     }
 
+    async fn translate_text_cached<F, G>(
+        translator: &OnlineTranslator,
+        text: &str,
+        context: &[ContextEntry],
+        config: &ApiConfig,
+        mode: &crate::models::config::TranslationMode,
+        observer: StreamObserver<F, G>,
+    ) -> Result<(String, u64)>
+    where
+        F: FnMut(&str),
+        G: Fn() -> bool,
+    {
+        translator
+            .translate_with_cache_and_glossary(
+                text,
+                context,
+                config,
+                &SourceLang::En,
+                &TargetLang::Zh,
+                mode,
+                None,
+                "",
+                observer,
+            )
+            .await
+    }
+
+    async fn translate_vlm_png<F, G>(
+        translator: &OnlineTranslator,
+        png: &[u8],
+        digest: &str,
+        context: &[ContextEntry],
+        config: &ApiConfig,
+        target_lang: &TargetLang,
+        observer: StreamObserver<F, G>,
+    ) -> Result<(String, u64)>
+    where
+        F: FnMut(&str),
+        G: Fn() -> bool,
+    {
+        translator
+            .translate_vlm_with_cache_mime(
+                png,
+                "image/png",
+                digest,
+                context,
+                config,
+                &SourceLang::En,
+                target_lang,
+                None,
+                observer,
+            )
+            .await
+    }
+
+    fn speed_cache_key(
+        source: &str,
+        target_lang: &TargetLang,
+        api_config: &ApiConfig,
+        mode: &crate::models::config::TranslationMode,
+        context: &[ContextEntry],
+    ) -> Option<String> {
+        build_cache_key(
+            source,
+            &SourceLang::En,
+            target_lang,
+            api_config,
+            &api_config.effective_base_url(),
+            &api_config.effective_text_model(),
+            mode,
+            context,
+            "",
+            None,
+        )
+    }
+
+    fn quality_cache_key(
+        image_digest: &str,
+        target_lang: &TargetLang,
+        api_config: &ApiConfig,
+        context: &[ContextEntry],
+    ) -> Option<String> {
+        build_cache_key(
+            "",
+            &SourceLang::En,
+            target_lang,
+            api_config,
+            &api_config.effective_base_url(),
+            &api_config.effective_vlm_model(),
+            &crate::models::config::TranslationMode::Quality,
+            context,
+            "",
+            Some(image_digest),
+        )
+    }
+
     #[tokio::test]
     async fn mock_sse_stream_is_incremental_and_preserves_cjk() {
         let _guard = integration_test_lock().lock().await;
+        clear_cache().await;
         let (base_url, count, server) =
             spawn_mock_server(vec![MockResponse::sse(successful_sse())]).await;
         let translator = OnlineTranslator::new();
         let config = mock_api_config(base_url);
         let mut chunks = Vec::new();
-        let (result, _) = translator
-            .translate_stream(
-                "hello",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                |chunk| {
-                    chunks.push(chunk.to_string());
-                },
-            )
-            .await
-            .unwrap();
+        let (result, _) = translate_text_cached(
+            &translator,
+            "hello",
+            &[],
+            &config,
+            &crate::models::config::TranslationMode::Speed,
+            StreamObserver {
+                on_chunk: |chunk: &str| chunks.push(chunk.to_string()),
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
         assert_eq!(chunks, ["你", "好"]);
         assert_eq!(result, chunks.concat());
@@ -2394,21 +2206,20 @@ mod tests {
         }];
         let mut chunks = Vec::new();
 
-        let (result, _) = OnlineTranslator::new()
-            .translate_vlm_with_cache(
-                &png,
-                &digest,
-                &context,
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                StreamObserver {
-                    on_chunk: |chunk: &str| chunks.push(chunk.to_string()),
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        let (result, _) = translate_vlm_png(
+            &OnlineTranslator::new(),
+            &png,
+            &digest,
+            &context,
+            &config,
+            &TargetLang::Zh,
+            StreamObserver {
+                on_chunk: |chunk: &str| chunks.push(chunk.to_string()),
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
 
         assert_eq!(result, "你好");
@@ -2440,21 +2251,20 @@ mod tests {
         let png = valid_test_png();
         let digest = compute_image_digest(&png);
 
-        let (result, _) = OnlineTranslator::new()
-            .translate_vlm_with_cache(
-                &png,
-                &digest,
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::En,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        let (result, _) = translate_vlm_png(
+            &OnlineTranslator::new(),
+            &png,
+            &digest,
+            &[],
+            &config,
+            &TargetLang::En,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
 
         assert_eq!(result, "你好");
@@ -2482,21 +2292,20 @@ mod tests {
         let config = mock_vlm_api_config(ProviderId::Zhipu, base_url, "glm-4.6v-flash");
         let png = valid_test_png();
 
-        let (result, _) = OnlineTranslator::new()
-            .translate_vlm_with_cache(
-                &png,
-                &compute_image_digest(&png),
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        let (result, _) = translate_vlm_png(
+            &OnlineTranslator::new(),
+            &png,
+            &compute_image_digest(&png),
+            &[],
+            &config,
+            &TargetLang::Zh,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
 
         assert_eq!(result, "你好");
@@ -2532,21 +2341,20 @@ mod tests {
         let config = mock_vlm_api_config(ProviderId::Custom, base_url, "custom-vlm");
         let png = valid_test_png();
 
-        OnlineTranslator::new()
-            .translate_vlm_with_cache(
-                &png,
-                &compute_image_digest(&png),
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Ja,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        translate_vlm_png(
+            &OnlineTranslator::new(),
+            &png,
+            &compute_image_digest(&png),
+            &[],
+            &config,
+            &TargetLang::Ja,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
 
         let requests = requests.lock().await;
@@ -2575,20 +2383,19 @@ mod tests {
             config.custom_supports_vision = custom_supports_vision;
             let png = valid_test_png();
 
-            let result = OnlineTranslator::new()
-                .translate_vlm_with_cache(
-                    &png,
-                    &compute_image_digest(&png),
-                    &[],
-                    &config,
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    StreamObserver {
-                        on_chunk: |_: &str| {},
-                        is_current: || true,
-                    },
-                )
-                .await;
+            let result = translate_vlm_png(
+                &OnlineTranslator::new(),
+                &png,
+                &compute_image_digest(&png),
+                &[],
+                &config,
+                &TargetLang::Zh,
+                StreamObserver {
+                    on_chunk: |_: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await;
 
             assert!(result.is_err());
             assert!(
@@ -2612,21 +2419,20 @@ mod tests {
         let translator = OnlineTranslator::new();
 
         for _ in 0..2 {
-            translator
-                .translate_vlm_with_cache(
-                    &png,
-                    &digest,
-                    &[],
-                    &config,
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    StreamObserver {
-                        on_chunk: |_: &str| {},
-                        is_current: || true,
-                    },
-                )
-                .await
-                .unwrap();
+            translate_vlm_png(
+                &translator,
+                &png,
+                &digest,
+                &[],
+                &config,
+                &TargetLang::Zh,
+                StreamObserver {
+                    on_chunk: |_: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await
+            .unwrap();
         }
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -2648,21 +2454,20 @@ mod tests {
         let translator = OnlineTranslator::new();
 
         for png in [&first, &second] {
-            translator
-                .translate_vlm_with_cache(
-                    png,
-                    &compute_image_digest(png),
-                    &[],
-                    &config,
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    StreamObserver {
-                        on_chunk: |_: &str| {},
-                        is_current: || true,
-                    },
-                )
-                .await
-                .unwrap();
+            translate_vlm_png(
+                &translator,
+                png,
+                &compute_image_digest(png),
+                &[],
+                &config,
+                &TargetLang::Zh,
+                StreamObserver {
+                    on_chunk: |_: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await
+            .unwrap();
         }
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -2688,21 +2493,20 @@ mod tests {
         let translator = OnlineTranslator::new();
 
         for _ in 0..2 {
-            assert!(translator
-                .translate_vlm_with_cache(
-                    &png,
-                    &compute_image_digest(&png),
-                    &[],
-                    &config,
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    StreamObserver {
-                        on_chunk: |_: &str| {},
-                        is_current: || true,
-                    },
-                )
-                .await
-                .is_err());
+            assert!(translate_vlm_png(
+                &translator,
+                &png,
+                &compute_image_digest(&png),
+                &[],
+                &config,
+                &TargetLang::Zh,
+                StreamObserver {
+                    on_chunk: |_: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await
+            .is_err());
         }
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -2723,38 +2527,36 @@ mod tests {
         let translator = OnlineTranslator::new();
         let mut stale_chunks = Vec::new();
 
-        assert!(translator
-            .translate_vlm_with_cache(
-                &png,
-                &digest,
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                StreamObserver {
-                    on_chunk: |chunk: &str| stale_chunks.push(chunk.to_string()),
-                    is_current: || false,
-                },
-            )
-            .await
-            .is_err());
+        assert!(translate_vlm_png(
+            &translator,
+            &png,
+            &digest,
+            &[],
+            &config,
+            &TargetLang::Zh,
+            StreamObserver {
+                on_chunk: |chunk: &str| stale_chunks.push(chunk.to_string()),
+                is_current: || false,
+            },
+        )
+        .await
+        .is_err());
         assert!(stale_chunks.is_empty());
 
-        translator
-            .translate_vlm_with_cache(
-                &png,
-                &digest,
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        translate_vlm_png(
+            &translator,
+            &png,
+            &digest,
+            &[],
+            &config,
+            &TargetLang::Zh,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
@@ -2768,38 +2570,34 @@ mod tests {
         let translator = OnlineTranslator::new();
         let config = mock_api_config(base_url);
         let mode = crate::models::config::TranslationMode::Speed;
-        let first = translator
-            .translate_with_cache(
-                "same text",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &mode,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        let first = translate_text_cached(
+            &translator,
+            "same text",
+            &[],
+            &config,
+            &mode,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
         let mut cached_chunks = Vec::new();
-        let second = translator
-            .translate_with_cache(
-                "same text",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &mode,
-                StreamObserver {
-                    on_chunk: |chunk: &str| cached_chunks.push(chunk.to_string()),
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        let second = translate_text_cached(
+            &translator,
+            "same text",
+            &[],
+            &config,
+            &mode,
+            StreamObserver {
+                on_chunk: |chunk: &str| cached_chunks.push(chunk.to_string()),
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(first.0, second.0);
         assert_eq!(cached_chunks, [first.0]);
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -2820,21 +2618,19 @@ mod tests {
         let config = mock_api_config(base_url);
         let mode = crate::models::config::TranslationMode::Speed;
         for _ in 0..2 {
-            assert!(translator
-                .translate_with_cache(
-                    "never cache partial",
-                    &[],
-                    &config,
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    &mode,
-                    StreamObserver {
-                        on_chunk: |_: &str| {},
-                        is_current: || true,
-                    },
-                )
-                .await
-                .is_err());
+            assert!(translate_text_cached(
+                &translator,
+                "never cache partial",
+                &[],
+                &config,
+                &mode,
+                StreamObserver {
+                    on_chunk: |_: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await
+            .is_err());
         }
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -2859,21 +2655,19 @@ mod tests {
         let config = mock_api_config(base_url);
         let mode = crate::models::config::TranslationMode::Speed;
         for _ in 0..2 {
-            assert!(translator
-                .translate_with_cache(
-                    "failed request",
-                    &[],
-                    &config,
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    &mode,
-                    StreamObserver {
-                        on_chunk: |_: &str| {},
-                        is_current: || true,
-                    },
-                )
-                .await
-                .is_err());
+            assert!(translate_text_cached(
+                &translator,
+                "failed request",
+                &[],
+                &config,
+                &mode,
+                StreamObserver {
+                    on_chunk: |_: &str| {},
+                    is_current: || true,
+                },
+            )
+            .await
+            .is_err());
         }
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -2888,21 +2682,19 @@ mod tests {
             chunks: Vec::new(),
         }])
         .await;
-        let error = OnlineTranslator::new()
-            .translate_with_cache(
-                "hello",
-                &[],
-                &mock_api_config(base_url),
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &crate::models::config::TranslationMode::Speed,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap_err();
+        let error = translate_text_cached(
+            &OnlineTranslator::new(),
+            "hello",
+            &[],
+            &mock_api_config(base_url),
+            &crate::models::config::TranslationMode::Speed,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap_err();
         server.await.unwrap();
         assert_eq!(format!("{error:#}"), "API error 401: mock error");
     }
@@ -2948,37 +2740,33 @@ mod tests {
         let translator = OnlineTranslator::new();
         let config = mock_api_config(base_url);
         let mode = crate::models::config::TranslationMode::Speed;
-        translator
-            .translate_with_cache(
-                "clear me",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &mode,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        translate_text_cached(
+            &translator,
+            "clear me",
+            &[],
+            &config,
+            &mode,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         clear_cache().await;
-        translator
-            .translate_with_cache(
-                "clear me",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &mode,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        translate_text_cached(
+            &translator,
+            "clear me",
+            &[],
+            &config,
+            &mode,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
@@ -2996,36 +2784,32 @@ mod tests {
         let config = mock_api_config(base_url);
         let mode = crate::models::config::TranslationMode::Speed;
 
-        assert!(translator
-            .translate_with_cache(
-                "cancelled generation",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &mode,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || false,
-                },
-            )
-            .await
-            .is_err());
-        translator
-            .translate_with_cache(
-                "cancelled generation",
-                &[],
-                &config,
-                &SourceLang::En,
-                &TargetLang::Zh,
-                &mode,
-                StreamObserver {
-                    on_chunk: |_: &str| {},
-                    is_current: || true,
-                },
-            )
-            .await
-            .unwrap();
+        assert!(translate_text_cached(
+            &translator,
+            "cancelled generation",
+            &[],
+            &config,
+            &mode,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || false,
+            },
+        )
+        .await
+        .is_err());
+        translate_text_cached(
+            &translator,
+            "cancelled generation",
+            &[],
+            &config,
+            &mode,
+            StreamObserver {
+                on_chunk: |_: &str| {},
+                is_current: || true,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
@@ -3563,9 +3347,9 @@ mod tests {
     #[test]
     fn image_payload_is_bare_base64_for_zhipu_and_a_data_url_elsewhere() {
         let png = valid_test_png();
-        let zhipu = image_url_payload(&ProviderId::Zhipu, &png);
+        let zhipu = image_url_payload_with_mime(&ProviderId::Zhipu, &png, "image/png");
         assert!(!zhipu.starts_with("data:"));
-        let qwen = image_url_payload(&ProviderId::Qwen, &png);
+        let qwen = image_url_payload_with_mime(&ProviderId::Qwen, &png, "image/png");
         assert_eq!(qwen, format!("data:image/png;base64,{zhipu}"));
     }
 
@@ -3829,65 +3613,45 @@ mod tests {
     fn composite_key_same_input_hits() {
         let cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let ctx = vec![];
-        let k1 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
-        let k2 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_eq!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
+        let k2 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
+        assert!(k1.is_some() && k1 == k2);
     }
 
     #[test]
     fn composite_key_different_target_misses() {
         let cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let ctx = vec![];
-        let k1 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
-        let k2 = build_composite_cache_key("hello", &TargetLang::En, &cfg, &mode, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
+        let k2 = speed_cache_key("hello", &TargetLang::En, &cfg, &mode, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn composite_key_different_provider_misses() {
         let mut cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let ctx = vec![];
-        let k1 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
+        let k1 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
         cfg.provider = ProviderId::Qwen;
-        let k2 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k2 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn composite_key_different_model_misses() {
         let mut cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let ctx = vec![];
-        let k1 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
+        let k1 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
         cfg.text_model = "deepseek-v4-pro".to_string();
-        let k2 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k2 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn composite_key_different_resolved_endpoint_misses() {
         let cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let first = build_resolved_composite_cache_key(
+        let first = build_cache_key(
             "hello",
             &SourceLang::En,
             &TargetLang::Zh,
@@ -3896,10 +3660,11 @@ mod tests {
             "deepseek-flash",
             &mode,
             &[],
+            "",
             None,
         )
         .unwrap();
-        let second = build_resolved_composite_cache_key(
+        let second = build_cache_key(
             "hello",
             &SourceLang::En,
             &TargetLang::Zh,
@@ -3908,66 +3673,47 @@ mod tests {
             "deepseek-flash",
             &mode,
             &[],
+            "",
             None,
         )
         .unwrap();
-        assert_ne!(
-            composite_key_to_string(&first),
-            composite_key_to_string(&second)
-        );
+        assert_ne!(first, second);
     }
 
     #[test]
     fn composite_key_different_context_misses() {
         let cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let ctx1 = vec![];
         let ctx2 = vec![ContextEntry {
             source: "hi".to_string(),
             target: "你好".to_string(),
         }];
-        let k1 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx1);
-        let k2 = build_composite_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx2);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &[]);
+        let k2 = speed_cache_key("hello", &TargetLang::Zh, &cfg, &mode, &ctx2);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn composite_key_different_mode_misses() {
         let cfg = make_test_api_config();
-        let ctx = vec![];
-        let k1 = build_composite_cache_key(
+        let k1 = speed_cache_key(
             "hello",
             &TargetLang::Zh,
             &cfg,
             &crate::models::config::TranslationMode::Speed,
-            &ctx,
+            &[],
         );
-        // Quality mode requires image_digest — use the quality-specific builder
         let qwen_cfg = make_qwen_api_config();
-        let k2 = build_quality_composite_cache_key(
-            "test_image_digest",
-            &TargetLang::Zh,
-            &qwen_cfg,
-            &ctx,
-        );
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k2 = quality_cache_key("test_image_digest", &TargetLang::Zh, &qwen_cfg, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn composite_key_empty_source_returns_none() {
         let cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
-        let ctx = vec![];
-        assert!(build_composite_cache_key("", &TargetLang::Zh, &cfg, &mode, &ctx).is_none());
-        assert!(build_composite_cache_key("   ", &TargetLang::Zh, &cfg, &mode, &ctx).is_none());
+        assert!(speed_cache_key("", &TargetLang::Zh, &cfg, &mode, &[]).is_none());
+        assert!(speed_cache_key("   ", &TargetLang::Zh, &cfg, &mode, &[]).is_none());
     }
 
     // ── Quality (VLM) composite cache key tests ──
@@ -3986,112 +3732,76 @@ mod tests {
     #[test]
     fn quality_key_same_image_same_config_hits() {
         let cfg = make_qwen_api_config();
-        let ctx = vec![];
-        let k1 = build_quality_composite_cache_key("abc123", &TargetLang::Zh, &cfg, &ctx);
-        let k2 = build_quality_composite_cache_key("abc123", &TargetLang::Zh, &cfg, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_eq!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = quality_cache_key("abc123", &TargetLang::Zh, &cfg, &[]);
+        let k2 = quality_cache_key("abc123", &TargetLang::Zh, &cfg, &[]);
+        assert!(k1.is_some() && k1 == k2);
     }
 
     #[test]
     fn quality_key_different_image_misses() {
         let cfg = make_qwen_api_config();
-        let ctx = vec![];
-        let k1 = build_quality_composite_cache_key("img_aaa", &TargetLang::Zh, &cfg, &ctx);
-        let k2 = build_quality_composite_cache_key("img_bbb", &TargetLang::Zh, &cfg, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = quality_cache_key("img_aaa", &TargetLang::Zh, &cfg, &[]);
+        let k2 = quality_cache_key("img_bbb", &TargetLang::Zh, &cfg, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn quality_key_different_vlm_model_misses() {
         let mut cfg = make_qwen_api_config();
-        let ctx = vec![];
-        let k1 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx);
+        let k1 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &[]);
         cfg.vlm_model = "qwen3.6-plus".to_string();
-        let k2 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k2 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn quality_key_different_target_misses() {
         let cfg = make_qwen_api_config();
-        let ctx = vec![];
-        let k1 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx);
-        let k2 = build_quality_composite_cache_key("img1", &TargetLang::En, &cfg, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &[]);
+        let k2 = quality_cache_key("img1", &TargetLang::En, &cfg, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn quality_key_different_provider_misses() {
         let mut cfg = make_qwen_api_config();
-        let ctx = vec![];
-        let k1 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx);
+        let k1 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &[]);
         cfg.provider = ProviderId::Gemini;
         cfg.vlm_model = "gemini-3.5-flash".to_string();
-        let k2 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k2 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &[]);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn quality_key_empty_image_digest_returns_none() {
         let cfg = make_qwen_api_config();
-        let ctx = vec![];
-        assert!(build_quality_composite_cache_key("", &TargetLang::Zh, &cfg, &ctx).is_none());
+        assert!(quality_cache_key("", &TargetLang::Zh, &cfg, &[]).is_none());
     }
 
     #[test]
     fn quality_key_different_context_misses() {
         let cfg = make_qwen_api_config();
-        let ctx1 = vec![];
         let ctx2 = vec![ContextEntry {
             source: "hi".to_string(),
             target: "你好".to_string(),
         }];
-        let k1 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx1);
-        let k2 = build_quality_composite_cache_key("img1", &TargetLang::Zh, &cfg, &ctx2);
-        assert!(k1.is_some() && k2.is_some());
-        assert_ne!(
-            composite_key_to_string(&k1.unwrap()),
-            composite_key_to_string(&k2.unwrap())
-        );
+        let k1 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &[]);
+        let k2 = quality_cache_key("img1", &TargetLang::Zh, &cfg, &ctx2);
+        assert!(k1.is_some() && k2.is_some() && k1 != k2);
     }
 
     #[test]
     fn speed_and_quality_keys_differ_for_same_provider() {
         let cfg = make_qwen_api_config();
-        let ctx = vec![];
-        let speed = build_composite_cache_key(
+        let speed = speed_cache_key(
             "hello",
             &TargetLang::Zh,
             &cfg,
             &crate::models::config::TranslationMode::Speed,
-            &ctx,
+            &[],
         );
-        let quality = build_quality_composite_cache_key("abc123", &TargetLang::Zh, &cfg, &ctx);
-        assert!(speed.is_some() && quality.is_some());
-        assert_ne!(
-            composite_key_to_string(&speed.unwrap()),
-            composite_key_to_string(&quality.unwrap())
-        );
+        let quality = quality_cache_key("abc123", &TargetLang::Zh, &cfg, &[]);
+        assert!(speed.is_some() && quality.is_some() && speed != quality);
     }
 
     // ── Image digest tests ──
@@ -4195,20 +3905,19 @@ mod tests {
         let cfg = make_test_api_config();
         let mode = crate::models::config::TranslationMode::Speed;
         let key = |source_lang: &SourceLang| {
-            composite_key_to_string(
-                &build_resolved_composite_cache_key(
-                    "hello",
-                    source_lang,
-                    &TargetLang::Zh,
-                    &cfg,
-                    "https://api.deepseek.com",
-                    "deepseek-flash",
-                    &mode,
-                    &[],
-                    None,
-                )
-                .unwrap(),
+            build_cache_key(
+                "hello",
+                source_lang,
+                &TargetLang::Zh,
+                &cfg,
+                "https://api.deepseek.com",
+                "deepseek-flash",
+                &mode,
+                &[],
+                "",
+                None,
             )
+            .unwrap()
         };
         assert_ne!(key(&SourceLang::En), key(&SourceLang::Ja));
     }
@@ -4366,12 +4075,13 @@ mod tests {
     ) -> (Result<(String, u64)>, Vec<String>) {
         let mut chunks = Vec::new();
         let outcome = translator
-            .translate_stream_resolved(
+            .translate_stream_resolved_with_glossary(
                 text,
                 context,
                 &trial_api_config(),
                 &source_lang,
                 &target_lang,
+                None,
                 &trial_credentials(base_url),
                 &mut StreamObserver {
                     on_chunk: |chunk: &str| chunks.push(chunk.to_string()),
@@ -4449,13 +4159,15 @@ mod tests {
         let mut config = trial_api_config();
         config.base_url = format!("http://{}", listener.local_addr().unwrap());
         let error = OnlineTranslator::new()
-            .translate_with_cache(
+            .translate_with_cache_and_glossary(
                 "Press any key to continue",
                 &[],
                 &config,
                 &SourceLang::En,
                 &TargetLang::Zh,
                 &crate::models::config::TranslationMode::Speed,
+                None,
+                "",
                 StreamObserver {
                     on_chunk: |_: &str| {},
                     is_current: || true,
@@ -4851,20 +4563,19 @@ mod tests {
         trial.text_model = "deepseek-flash".to_string();
         let deepseek = make_test_api_config();
         let key = |config: &ApiConfig| {
-            composite_key_to_string(
-                &build_resolved_composite_cache_key(
-                    "hello",
-                    &SourceLang::En,
-                    &TargetLang::Zh,
-                    config,
-                    "https://shared.example",
-                    "deepseek-flash",
-                    &crate::models::config::TranslationMode::Speed,
-                    &[],
-                    None,
-                )
-                .unwrap(),
+            build_cache_key(
+                "hello",
+                &SourceLang::En,
+                &TargetLang::Zh,
+                config,
+                "https://shared.example",
+                "deepseek-flash",
+                &crate::models::config::TranslationMode::Speed,
+                &[],
+                "",
+                None,
             )
+            .unwrap()
         };
         assert_ne!(key(&trial), key(&deepseek));
     }
@@ -4887,7 +4598,7 @@ mod tests {
     #[test]
     fn glossary_digest_invalidates_translation_cache_key() {
         let cfg = make_test_api_config();
-        let k1 = build_resolved_composite_cache_key_with_glossary(
+        let k1 = build_cache_key(
             "Anton Rayne",
             &SourceLang::En,
             &TargetLang::Zh,
@@ -4900,7 +4611,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let k2 = build_resolved_composite_cache_key_with_glossary(
+        let k2 = build_cache_key(
             "Anton Rayne",
             &SourceLang::En,
             &TargetLang::Zh,
@@ -4913,7 +4624,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_ne!(composite_key_to_string(&k1), composite_key_to_string(&k2));
+        assert_ne!(k1, k2);
     }
 
     #[tokio::test]

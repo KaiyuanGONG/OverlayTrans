@@ -18,16 +18,18 @@ use image::RgbaImage;
 use crate::models::ocr_result::OcrResult;
 
 /// Recognize text directly from opaque top-down BGRA pixels (no channel swap).
-pub async fn recognize_bgra(
-    bgra: Vec<u8>,
+pub async fn recognize_bgra<B: AsRef<[u8]> + Send + 'static>(
+    bgra: B,
     width: u32,
     height: u32,
     lang_tag: &str,
 ) -> Result<OcrResult> {
     let lang_tag = lang_tag.to_string();
-    tokio::task::spawn_blocking(move || recognize_bgra_sync(&bgra, width, height, &lang_tag))
-        .await
-        .context("spawn_blocking panicked in ocr_winrt::recognize_bgra")?
+    tokio::task::spawn_blocking(move || {
+        recognize_bgra_sync(bgra.as_ref(), width, height, &lang_tag)
+    })
+    .await
+    .context("spawn_blocking panicked in ocr_winrt::recognize_bgra")?
 }
 
 /// Check if the WinRT OCR engine is available for the given BCP-47 language tag.
@@ -79,23 +81,20 @@ fn recognize_bgra_sync(bgra: &[u8], width: u32, height: u32, lang_tag: &str) -> 
     let mut text = recognize_bgra_text(&engine, bgra, width, height, drop_furigana)?;
 
     // Small subtitle strips are often too low-resolution for WinRT OCR;
-    // one retry at twice the size recovers many of them.
+    // one retry at twice the size recovers many of them. Because BGRA already
+    // has opaque alpha (255) and Triangle filters each channel independently,
+    // resize the 4-byte pixels directly without BGRA↔RGBA swaps.
     if text.is_empty() {
         let max_dimension = OcrEngine::MaxImageDimension().unwrap_or(0);
         if let Some((up_w, up_h)) = upscale_size(width, height, max_dimension) {
-            let mut rgba = Vec::with_capacity(bgra.len());
-            for px in bgra.chunks_exact(4) {
-                rgba.extend_from_slice(&[px[2], px[1], px[0], u8::MAX]);
-            }
-            if let Some(img) = RgbaImage::from_raw(width, height, rgba) {
+            if let Some(img) = RgbaImage::from_raw(width, height, bgra.to_vec()) {
                 let upscaled = image::imageops::resize(
                     &img,
                     up_w,
                     up_h,
                     image::imageops::FilterType::Triangle,
                 );
-                let up_bgra = rgba_to_opaque_bgra(upscaled.as_raw());
-                match recognize_bgra_text(&engine, &up_bgra, up_w, up_h, drop_furigana) {
+                match recognize_bgra_text(&engine, upscaled.as_raw(), up_w, up_h, drop_furigana) {
                     Ok(retried) => text = retried,
                     Err(e) => log::debug!("Upscaled OCR retry failed: {e:#}"),
                 }
@@ -334,17 +333,6 @@ fn upscale_size(width: u32, height: u32, max_dimension: u32) -> Option<(u32, u32
     fits.then_some((width, height))
 }
 
-/// RGBA pixels to opaque BGRA. Screen captures can carry a zero alpha byte,
-/// which must not make the bitmap transparent.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn rgba_to_opaque_bgra(rgba: &[u8]) -> Vec<u8> {
-    let mut bgra = Vec::with_capacity(rgba.len());
-    for pixel in rgba.chunks_exact(4) {
-        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], u8::MAX]);
-    }
-    bgra
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,13 +451,5 @@ mod tests {
         assert_eq!(upscale_size(1400, 120, 2600), None);
         assert_eq!(upscale_size(0, 120, 2600), None);
         assert_eq!(upscale_size(640, 0, 2600), None);
-    }
-
-    #[test]
-    fn rgba_is_reordered_to_opaque_bgra() {
-        assert_eq!(
-            rgba_to_opaque_bgra(&[1, 2, 3, 0, 10, 20, 30, 255]),
-            [3, 2, 1, 255, 30, 20, 10, 255]
-        );
     }
 }

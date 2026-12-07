@@ -228,18 +228,6 @@ impl RemoteProviderId {
         let trial = trial_available.then_some(&TRIAL_PRESET);
         trial.into_iter().chain(Self::all_presets()).collect()
     }
-
-    /// Find the provider id that matches a given base_url (for UI display).
-    pub fn from_base_url(url: &str) -> Option<RemoteProviderId> {
-        let trimmed = url.trim_end_matches('/');
-        if trimmed == QwenRegion::International.base_url().trim_end_matches('/') {
-            return Some(RemoteProviderId::Qwen);
-        }
-        Self::all_presets()
-            .iter()
-            .find(|p| p.base_url.trim_end_matches('/') == trimmed)
-            .map(|p| p.id.clone())
-    }
 }
 
 // ── Language enums ────────────────────────────────────────────────────────
@@ -1015,122 +1003,29 @@ impl Default for AppConfig {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Private legacy DTOs — used ONLY for migration, never in runtime types
+// Schema normalization and v3 → v4 upgrade
 // ══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LegacyApiMode {
-    #[serde(alias = "proxy")]
-    Custom,
-    CustomOpenai,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LegacyTranslationEngine {
-    Online,
-    Offline,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LegacyTranslationDirection {
-    EnZh,
-    JaZh,
-    JaEn,
-    ZhEn,
-}
-
-impl LegacyTranslationDirection {
-    fn to_lang_pair(&self) -> (SourceLang, TargetLang) {
-        match self {
-            Self::EnZh => (SourceLang::En, TargetLang::Zh),
-            Self::JaZh => (SourceLang::Ja, TargetLang::Zh),
-            Self::JaEn => (SourceLang::Ja, TargetLang::En),
-            Self::ZhEn => (SourceLang::Zh, TargetLang::En),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyApiConfig {
-    #[serde(default)]
-    mode: Option<LegacyApiMode>,
-    #[serde(default)]
-    base_url: Option<String>,
-    #[serde(default)]
-    api_key: Option<String>,
-    #[serde(default, alias = "model")]
-    legacy_model: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyTranslationConfig {
-    #[serde(default)]
-    engine: Option<LegacyTranslationEngine>,
-    #[serde(default)]
-    direction: Option<LegacyTranslationDirection>,
-    #[serde(default)]
-    context_size: Option<usize>,
-}
-
-/// Private DTO for deserializing v1/v2 config JSON.
-/// All fields are Option so partial old configs still parse.
-#[derive(Debug, Deserialize)]
-struct LegacyV2Config {
-    #[serde(default)]
-    api: Option<LegacyApiConfig>,
-    #[serde(default)]
-    trigger: Option<LegacyTriggerConfig>,
-    #[serde(default)]
-    translation: Option<LegacyTranslationConfig>,
-    #[serde(default)]
-    capture_region: Option<CaptureRegion>,
-    #[serde(default)]
-    display: Option<DisplayConfig>,
-    #[serde(default)]
-    onboarding_completed: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyTriggerConfig {
-    #[serde(default)]
-    mode: Option<TriggerMode>,
-    #[serde(default)]
-    hotkey: Option<String>,
-    #[serde(default)]
-    auto_interval_ms: Option<u64>,
-    #[serde(default)]
-    change_threshold: Option<u32>,
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// Migration: v2 JSON → v3 AppConfig, then schema upgrades to CONFIG_VERSION
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Try to deserialize as canonical (v3 or later) first. If that fails, try
-/// legacy v2 migration. Either way the result is upgraded to `CONFIG_VERSION`.
-/// Returns (AppConfig, was_migrated).
+/// Deserialize canonical config (v3+) in a single JSON pass and upgrade to
+/// `CONFIG_VERSION`. Rejects unsupported legacy (< v3) schemas.
+/// Returns (AppConfig, needs_save).
 pub fn load_and_migrate_config(json: &str) -> Result<(AppConfig, bool), serde_json::Error> {
-    // First try canonical deserialization
-    if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(json) {
-        // Check if it's actually a canonical config (version >= 3 and no legacy fields)
-        if cfg.version >= 3 {
-            let value = serde_json::from_str::<serde_json::Value>(json)?;
-            let missing_additive_fields = value.get("onboarding_revision").is_none()
-                || value.pointer("/api/vision").is_none();
-            let mut changed = normalize_canonical_config(&mut cfg) || missing_additive_fields;
-            changed |= json.contains("\"qwen3_4_b\"") || json.contains("\"qwen3_8_b\"");
-            changed |= upgrade_schema(&mut cfg);
-            return Ok((cfg, changed));
-        }
+    let value: serde_json::Value = serde_json::from_str(json)?;
+    let version = value.get("version").and_then(|v| v.as_u64());
+    let has_legacy_keys = value.pointer("/translation/direction").is_some()
+        || value.pointer("/translation/engine").is_some()
+        || value.pointer("/api/mode").is_some();
+    if version.is_some_and(|v| v < 3) || (version.is_none() && has_legacy_keys) {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "Unsupported config schema version (< 3)",
+        ));
     }
 
-    // Try legacy v2 deserialization
-    let legacy: LegacyV2Config = serde_json::from_str(json)?;
-    let (mut cfg, mut changed) = migrate_legacy_config(legacy);
-    changed |= normalize_canonical_config(&mut cfg);
+    let missing_additive_fields =
+        value.get("onboarding_revision").is_none() || value.pointer("/api/vision").is_none();
+    let mut cfg: AppConfig = serde_json::from_value(value)?;
+    let mut changed = normalize_canonical_config(&mut cfg) || missing_additive_fields;
+    changed |= json.contains("\"qwen3_4_b\"") || json.contains("\"qwen3_8_b\"");
     changed |= upgrade_schema(&mut cfg);
     Ok((cfg, changed))
 }
@@ -1209,136 +1104,6 @@ fn normalize_qwen_profile(
         changed = true;
     }
     changed
-}
-
-/// Migrate a LegacyV2Config to a v3 AppConfig; `upgrade_schema` takes it from there.
-fn migrate_legacy_config(legacy: LegacyV2Config) -> (AppConfig, bool) {
-    let mut changed = false;
-    let mut cfg = AppConfig::default();
-
-    // ── API migration ──
-    if let Some(api) = legacy.api {
-        // api_key
-        if let Some(key) = api.api_key {
-            if !key.is_empty() {
-                cfg.api.api_key = key;
-            }
-        }
-
-        // base_url
-        let base_url = api.base_url.unwrap_or_default();
-        cfg.api.base_url = base_url.clone();
-
-        // Provider detection: custom_openai + unknown endpoint → Custom
-        let is_custom_openai = matches!(api.mode, Some(LegacyApiMode::CustomOpenai));
-        let has_base_url = !base_url.is_empty();
-
-        if is_custom_openai && has_base_url {
-            // Unknown endpoint → Custom, preserve endpoint
-            if RemoteProviderId::from_base_url(&base_url).is_some() {
-                // Known provider URL — detect provider
-                cfg.api.provider = RemoteProviderId::from_base_url(&base_url).unwrap();
-            } else {
-                // Unknown → Custom
-                cfg.api.provider = RemoteProviderId::Custom;
-            }
-            changed = true;
-        } else if has_base_url {
-            // Try to detect provider from base_url
-            if let Some(detected) = RemoteProviderId::from_base_url(&base_url) {
-                cfg.api.provider = detected;
-                changed = true;
-            }
-        }
-
-        // Model migration: only migrate deepseek-chat for non-Custom providers
-        let model = api.legacy_model.unwrap_or_default();
-        if !model.is_empty() {
-            if model == "deepseek-chat" && cfg.api.provider != RemoteProviderId::Custom {
-                // Migrate away from deprecated model for known providers
-                cfg.api.text_model = DEEPSEEK_DEFAULT_TEXT_MODEL.to_string();
-                changed = true;
-            } else {
-                // Preserve model as-is (including "deepseek-chat" for Custom)
-                cfg.api.text_model = model;
-            }
-        }
-    }
-
-    // ── Translation migration ──
-    if let Some(trans) = legacy.translation {
-        // Direction → source_lang/target_lang
-        if let Some(dir) = trans.direction {
-            let (src, tgt) = dir.to_lang_pair();
-            cfg.translation.source_lang = src;
-            cfg.translation.target_lang = tgt;
-            changed = true;
-        }
-
-        // Engine → mode
-        if let Some(engine) = trans.engine {
-            match engine {
-                LegacyTranslationEngine::Online => {
-                    cfg.translation.mode = TranslationMode::Speed;
-                }
-                LegacyTranslationEngine::Offline => {
-                    cfg.translation.mode = TranslationMode::Local;
-                }
-            }
-            changed = true;
-        }
-
-        if let Some(ctx) = trans.context_size {
-            cfg.translation.context_size = ctx;
-        }
-    }
-
-    // ── Trigger migration ──
-    if let Some(trigger) = legacy.trigger {
-        if let Some(mode) = trigger.mode {
-            cfg.trigger.mode = mode;
-        }
-        if let Some(hk) = trigger.hotkey {
-            cfg.trigger.hotkey = hk;
-        }
-        if let Some(interval) = trigger.auto_interval_ms {
-            cfg.trigger.auto_interval_ms = interval;
-        }
-        if let Some(thresh) = trigger.change_threshold {
-            cfg.trigger.change_threshold = thresh;
-        }
-    }
-
-    // ── Region/Display migration (fields are compatible) ──
-    if let Some(region) = legacy.capture_region {
-        cfg.capture_region = region;
-    }
-    if let Some(display) = legacy.display {
-        cfg.display = display;
-    }
-    if let Some(ob) = legacy.onboarding_completed {
-        cfg.onboarding_completed = ob;
-    }
-
-    // ── Display style migration (one-time) ──
-    if cfg.display.x == 200
-        && cfg.display.y == 380
-        && cfg.display.width == 640
-        && cfg.display.height == 200
-        && cfg.display.bg_hue == 210
-        && cfg.display.bg_opacity == 80
-    {
-        cfg.display.x = 180;
-        cfg.display.y = 380;
-        cfg.display.width = 720;
-        cfg.display.height = 220;
-        cfg.display.bg_hue = 205;
-        cfg.display.bg_opacity = 72;
-        changed = true;
-    }
-
-    cfg.version = 3;
-    (cfg, changed)
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1602,10 +1367,6 @@ mod tests {
         assert_eq!(zhipu.text_models, &["glm-4-flash-250414", "glm-4.7-flash"]);
         assert_eq!(zhipu.default_text_model, "glm-4-flash-250414");
         assert_eq!(zhipu.default_vlm_model, "glm-4.6v-flash");
-        assert_eq!(
-            RemoteProviderId::from_base_url("https://open.bigmodel.cn/api/paas/v4/"),
-            Some(RemoteProviderId::Zhipu)
-        );
 
         let api = ApiConfig {
             provider: RemoteProviderId::Zhipu,
@@ -1678,157 +1439,20 @@ mod tests {
         );
     }
 
-    // ── v2→v3 migration tests ──
-
     #[test]
-    fn migrate_v2_no_direction_defaults_to_en_zh() {
-        let raw = r##"{
+    fn rejects_unsupported_v2_config_schema() {
+        let raw = r#"{
             "version": 2,
             "api": {"mode": "custom", "api_key": "sk-test", "model": "deepseek-chat"},
             "translation": {"engine": "online", "context_size": 5}
-        }"##;
-        let (cfg, changed) = load_and_migrate_config(raw).unwrap();
-        assert!(changed);
-        assert_eq!(cfg.version, 4);
-        assert!(matches!(cfg.translation.source_lang, SourceLang::En));
-        assert!(matches!(cfg.translation.target_lang, TargetLang::Zh));
-        assert!(matches!(cfg.translation.mode, TranslationMode::Speed));
-        assert_eq!(cfg.api.text_model, "deepseek-flash");
-    }
-
-    #[test]
-    fn migrate_v2_with_direction_ja_zh() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom", "api_key": "sk-test", "model": "deepseek-chat"},
-            "translation": {"engine": "online", "direction": "ja_zh", "context_size": 3}
         }"#;
-        let (cfg, _) = load_and_migrate_config(raw).unwrap();
-        assert!(matches!(cfg.translation.source_lang, SourceLang::Ja));
-        assert!(matches!(cfg.translation.target_lang, TargetLang::Zh));
-    }
+        assert!(load_and_migrate_config(raw).is_err());
 
-    // Regression: offline→Local must persist through serialize→reload.
-    #[test]
-    fn migrate_offline_persists_through_serialize_reload() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom", "api_key": "sk-test", "model": "deepseek-chat"},
-            "translation": {"engine": "offline", "context_size": 5}
+        let unversioned_legacy = r#"{
+            "api": {"mode": "custom_openai", "api_key": "k"},
+            "translation": {"engine": "offline", "direction": "ja_zh"}
         }"#;
-        let (cfg1, _) = load_and_migrate_config(raw).unwrap();
-        assert!(
-            matches!(cfg1.translation.mode, TranslationMode::Local),
-            "first load must be Local"
-        );
-
-        // Serialize the canonical config
-        let json = serde_json::to_string(&cfg1).unwrap();
-        assert!(json.contains("\"local\""), "serialized must contain local");
-
-        // Reload — must still be Local, NOT Speed
-        let (cfg2, migrated) = load_and_migrate_config(&json).unwrap();
-        assert!(!migrated, "reload should not need migration");
-        assert!(
-            matches!(cfg2.translation.mode, TranslationMode::Local),
-            "reload must still be Local, not Speed"
-        );
-    }
-
-    // Regression: preserve Custom endpoint/model fidelity.
-    #[test]
-    fn migrate_custom_openai_unknown_endpoint_becomes_custom() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom_openai", "base_url": "https://my-proxy.com/v1", "api_key": "k", "model": "my-model"},
-            "translation": {"engine": "online"}
-        }"#;
-        let (cfg, _) = load_and_migrate_config(raw).unwrap();
-        assert!(
-            matches!(cfg.api.provider, RemoteProviderId::Custom),
-            "unknown endpoint must become Custom"
-        );
-        assert_eq!(cfg.api.base_url, "https://my-proxy.com/v1");
-        assert_eq!(cfg.api.text_model, "my-model");
-    }
-
-    #[test]
-    fn migrate_custom_model_named_deepseek_chat_is_preserved() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom_openai", "base_url": "https://my-proxy.com/v1", "api_key": "k", "model": "deepseek-chat"},
-            "translation": {"engine": "online"}
-        }"#;
-        let (cfg, _) = load_and_migrate_config(raw).unwrap();
-        assert!(
-            matches!(cfg.api.provider, RemoteProviderId::Custom),
-            "Custom provider"
-        );
-        assert_eq!(
-            cfg.api.text_model, "deepseek-chat",
-            "Custom model alias must be preserved"
-        );
-    }
-
-    #[test]
-    fn migrate_known_base_url_detects_provider() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom_openai", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "k", "model": "qwen-turbo"},
-            "translation": {"engine": "online"}
-        }"#;
-        let (cfg, _) = load_and_migrate_config(raw).unwrap();
-        assert!(matches!(cfg.api.provider, RemoteProviderId::Qwen));
-    }
-
-    // Full round-trip regression: offline→Local persists.
-    #[test]
-    fn roundtrip_full_v2_offline_stays_local() {
-        let raw = r##"{
-            "version": 2,
-            "api": {"mode": "custom", "base_url": "", "api_key": "sk-test123", "model": "deepseek-chat"},
-            "trigger": {"mode": "auto", "hotkey": "F9", "auto_interval_ms": 1000, "change_threshold": 6},
-            "translation": {"engine": "offline", "direction": "ja_zh", "context_size": 8},
-            "capture_region": {"x": 100, "y": 100, "width": 800, "height": 300, "border_hue": 120, "border_opacity": 80, "show_border": true},
-            "display": {"x": 50, "y": 500, "width": 600, "height": 200, "bg_hue": 200, "bg_opacity": 60, "font_family": "SimHei", "font_size": 20, "font_color": "#ff0000"},
-            "onboarding_completed": true
-        }"##;
-
-        // Load + migrate
-        let (cfg1, _) = load_and_migrate_config(raw).unwrap();
-        assert_eq!(cfg1.version, 4);
-        assert!(matches!(cfg1.translation.mode, TranslationMode::Local));
-        assert!(matches!(cfg1.translation.source_lang, SourceLang::Ja));
-        assert!(matches!(cfg1.translation.target_lang, TargetLang::Zh));
-        assert_eq!(cfg1.api.text_model, "deepseek-flash");
-        assert_eq!(
-            cfg1.capture_region.border_hue, 120,
-            "a hue the user picked survives the upgrade"
-        );
-
-        // Serialize the canonical config
-        let json = serde_json::to_string(&cfg1).unwrap();
-
-        // Reload — must still be Local
-        let (cfg2, migrated) = load_and_migrate_config(&json).unwrap();
-        assert!(!migrated, "canonical reload should not need migration");
-        assert!(matches!(cfg2.translation.mode, TranslationMode::Local));
-        assert!(matches!(cfg2.translation.source_lang, SourceLang::Ja));
-        assert!(matches!(cfg2.translation.target_lang, TargetLang::Zh));
-        assert_eq!(cfg2.trigger.hotkey, "F9");
-        assert_eq!(cfg2.translation.context_size, 8);
-        assert!(cfg2.onboarding_completed);
-    }
-
-    #[test]
-    fn migrate_deepseek_chat_for_default_provider() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom", "api_key": "sk-test", "model": "deepseek-chat"},
-            "translation": {"engine": "online"}
-        }"#;
-        let (cfg, _) = load_and_migrate_config(raw).unwrap();
-        assert_eq!(cfg.api.text_model, "deepseek-flash");
+        assert!(load_and_migrate_config(unversioned_legacy).is_err());
     }
 
     #[test]
@@ -1879,21 +1503,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v2_config_with_the_old_default_hue_moves_to_cyan() {
-        let raw = r#"{
-            "version": 2,
-            "api": {"mode": "custom", "api_key": "sk-test", "model": "deepseek-chat"},
-            "capture_region": {"x": 10, "y": 20, "width": 640, "height": 160, "border_hue": 0, "border_opacity": 80, "show_border": true}
-        }"#;
-        let (cfg, changed) = load_and_migrate_config(raw).unwrap();
-        assert!(changed);
-        assert_eq!(cfg.version, 4);
-        assert_eq!(cfg.capture_region.border_hue, 188);
-        assert_eq!(cfg.capture_region.border_opacity, 80);
-        assert_eq!((cfg.capture_region.x, cfg.capture_region.y), (10, 20));
-    }
-
-    #[test]
     fn capture_region_without_a_hue_uses_the_cyan_default() {
         let region: CaptureRegion =
             serde_json::from_str(r#"{"x": 0, "y": 0, "width": 640, "height": 160}"#).unwrap();
@@ -1935,19 +1544,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(cfg.effective_text_model(), "gemini-3.5-flash-lite");
-    }
-
-    #[test]
-    fn provider_from_base_url_identifies_known_providers() {
-        assert!(matches!(
-            RemoteProviderId::from_base_url("https://api.deepseek.com"),
-            Some(RemoteProviderId::DeepSeek)
-        ));
-        assert!(matches!(
-            RemoteProviderId::from_base_url("https://dashscope.aliyuncs.com/compatible-mode/v1"),
-            Some(RemoteProviderId::Qwen)
-        ));
-        assert!(RemoteProviderId::from_base_url("https://custom.api.com").is_none());
     }
 
     // ── SourceLang OCR validation tests ──
@@ -2099,14 +1695,6 @@ mod tests {
         assert_eq!(
             api.effective_base_url(),
             "https://workspace.example.com/compatible-mode/v1"
-        );
-    }
-
-    #[test]
-    fn qwen_international_endpoint_maps_to_qwen_provider() {
-        assert_eq!(
-            RemoteProviderId::from_base_url(QwenRegion::International.base_url()),
-            Some(RemoteProviderId::Qwen)
         );
     }
 
@@ -2329,8 +1917,6 @@ mod tests {
         assert!(trial.key_url.is_none());
         assert!(trial.base_url.is_empty());
         assert_eq!(trial.text_models, &[TRIAL_TEXT_MODEL]);
-        // An empty preset endpoint must never make the trial match a URL.
-        assert_eq!(RemoteProviderId::from_base_url(""), None);
     }
 
     #[test]

@@ -10,7 +10,9 @@ use crate::models::{
     config::{LocalBackend, LocalConfig, TargetLang},
     translation::ContextEntry,
 };
-use crate::services::translate_online::{build_chat_url, ChatContent, ChatMessage, StreamObserver};
+use crate::services::translate_online::{
+    build_chat_url, consume_sse_stream, ChatContent, ChatMessage, StreamObserver,
+};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Custom loopback URL validation
@@ -78,6 +80,21 @@ fn is_loopback_host(host: &str) -> bool {
 // Local translator
 // ══════════════════════════════════════════════════════════════════════════════
 
+fn get_local_http_client() -> &'static reqwest::Client {
+    static LOCAL_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    LOCAL_HTTP_CLIENT.get_or_init(|| {
+        // Loopback only: never route local requests through HTTP(S)_PROXY /
+        // ALL_PROXY, which would send source text to a proxy server.
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(120))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .build()
+            .expect("Failed to build local HTTP client")
+    })
+}
+
 /// Local-only translator — consumes LocalConfig, never remote ApiConfig.
 pub struct LocalTranslator {
     client: reqwest::Client,
@@ -86,14 +103,7 @@ pub struct LocalTranslator {
 impl LocalTranslator {
     pub fn new() -> Self {
         Self {
-            // Loopback only: never route local requests through HTTP(S)_PROXY /
-            // ALL_PROXY, which would send source text to a proxy server.
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .expect("Failed to build local HTTP client"),
+            client: get_local_http_client().clone(),
         }
     }
 
@@ -201,34 +211,6 @@ impl LocalTranslator {
         messages
     }
 
-    /// Streaming local translation with SSE.
-    #[cfg(test)]
-    pub async fn translate_stream<F, G>(
-        &self,
-        text: &str,
-        context: &[ContextEntry],
-        endpoint: &str,
-        model: &str,
-        target_lang: &TargetLang,
-        observer: &mut StreamObserver<F, G>,
-    ) -> Result<(String, u64)>
-    where
-        F: FnMut(&str),
-        G: Fn() -> bool,
-    {
-        self.translate_stream_with_options(
-            text,
-            context,
-            endpoint,
-            model,
-            target_lang,
-            None,
-            true,
-            observer,
-        )
-        .await
-    }
-
     /// Streaming local translation with prompt KV-cache reuse, bounded sampling,
     /// and optional per-line glossary hints.
     #[allow(clippy::too_many_arguments)]
@@ -279,38 +261,15 @@ impl LocalTranslator {
             anyhow::bail!("Local API returned HTTP {status}");
         }
 
-        use futures_util::StreamExt;
-        let mut stream = response.bytes_stream();
-        let mut parser = crate::services::translate_online::SseParser::default();
-
-        while let Some(chunk_result) = stream.next().await {
-            if !(observer.is_current)() {
-                anyhow::bail!("Local translation generation is stale");
-            }
-            let chunk = chunk_result.context("Local stream read error")?;
-            for content in parser.push(&chunk)? {
-                if !(observer.is_current)() {
-                    anyhow::bail!("Local translation generation is stale");
-                }
-                (observer.on_chunk)(&content);
-            }
-            if parser.done {
-                break;
-            }
-        }
-
-        if !(observer.is_current)() {
-            anyhow::bail!("Local translation generation is stale");
-        }
+        let raw = consume_sse_stream(
+            response,
+            observer,
+            "Local stream read error",
+            "Local translation generation is stale",
+        )
+        .await?;
         let latency_ms = start.elapsed().as_millis() as u64;
-        let (result, tail_chunks) = parser.finish()?;
-        let result = strip_think_tags(&result);
-        for content in tail_chunks {
-            if !(observer.is_current)() {
-                anyhow::bail!("Local translation generation is stale");
-            }
-            (observer.on_chunk)(&content);
-        }
+        let result = strip_think_tags(&raw);
 
         if result.is_empty() {
             anyhow::bail!("Local translation returned empty result");
@@ -576,12 +535,14 @@ mod tests {
         let model = LocalTranslator::effective_model(&cfg.local).unwrap();
         let mut chunks = String::new();
         let (translation, _) = LocalTranslator::new()
-            .translate_stream(
+            .translate_stream_with_options(
                 "hello",
                 &[],
                 &endpoint,
                 &model,
                 &TargetLang::Zh,
+                None,
+                true,
                 &mut StreamObserver {
                     on_chunk: |chunk: &str| chunks.push_str(chunk),
                     is_current: || true,
@@ -624,12 +585,14 @@ mod tests {
 
         let endpoint = format!("http://{local_addr}/v1");
         let err = LocalTranslator::new()
-            .translate_stream(
+            .translate_stream_with_options(
                 "hello",
                 &[],
                 &endpoint,
                 "local-test-model",
                 &TargetLang::Zh,
+                None,
+                true,
                 &mut StreamObserver {
                     on_chunk: |_chunk: &str| {},
                     is_current: || true,
