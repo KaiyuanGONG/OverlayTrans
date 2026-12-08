@@ -1,17 +1,18 @@
 # README Visual Assets
 
-Visual assets in `docs/assets/` are generated deterministically from the current production bundle (`dist/`) and design tokens by [`scripts/readme-assets.mjs`](../../scripts/readme-assets.mjs):
+Visual assets in `docs/assets/` are generated deterministically from the current production bundle (`dist/`) via headless Chrome/Edge CDP and `sharp` in [`scripts/readme-assets.mjs`](../../scripts/readme-assets.mjs):
 
-- `mark-{dark,light}.svg`: Monochrome chameleon mark with GitHub dark/light theme adaptation.
-- `cta-{download,trial,bench,lang}-{dark,light}-{zh,en}.svg`: Bilingual SVG CTA pills.
-- `hero-{dark,light}-{zh,en}.svg`: Animated showcase vector (honoring `prefers-reduced-motion`).
-- `modes-{dark,light}-{zh,en}.svg`: Three-mode pipeline diagram (Speed, Quality, Local).
-- `benchmark-{dark,light}-{zh,en}.svg`: Live benchmark chart generated from `2026-12-06` median measurements.
-- `ui-{onboarding,settings-trial,overlay}-{dark,light}-{zh,en}.webp`: Desensitized Playwright WebP captures rendered directly from the Vite build (`dist/`).
+- `showcase-vn-{zh,en}.webp`: Live in-game overlay composite over *WHITE ALBUM 2* (Speed mode · Auto sampling).
+- `showcase-quality-{zh,en}.webp`: Live in-game overlay composite over *Full Metal Daemon Muramasa* (Quality vision mode on vertical Japanese text).
+- `showcase-glossary-{zh,en}.webp`: Live in-game overlay composite over *Suzerain* (Speed mode · Auto + built-in Glossary + Click-through lock).
+- `ui-settings-api-{dark,light}-{zh,en}.webp`: Settings → API tab rendered directly from `dist/` (public-build defaults, live connection test badge).
+- `ui-settings-translation-{dark,light}-{zh,en}.webp`: Settings → Translation tab rendered directly from `dist/` (Local `Qwen3-4B` runtime + loaded *Suzerain* glossary).
 
-Regenerate cleanly after frontend or benchmark updates (requires `@napi-rs/canvas`, `playwright` with Chromium installed, and `sharp`, or `OVERLAYTRANS_ASSET_NODE_PATH` pointing to an existing tool directory):
+Regenerate cleanly after frontend updates (requires `sharp` and Chrome or Microsoft Edge installed):
 
 ```powershell
 npm run build
 node scripts/readme-assets.mjs
 ```
+
+To also rebuild the three `showcase-*.webp` game composites, pass `--backdrops <dir>` containing `wa2.jpg`, `muramasa.jpg`, and `suzerain.jpg`.
