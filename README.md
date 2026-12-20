@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/KaiyuanGONG/OverlayTrans?style=flat-square&labelColor=1e293b&color=6366f1)](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/KaiyuanGONG/OverlayTrans/total?style=flat-square&labelColor=1e293b&color=22d3ee)](https://github.com/KaiyuanGONG/OverlayTrans/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-6366f1?style=flat-square&labelColor=1e293b)](#运行环境与隐私)
-[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square&labelColor=1e293b)](LICENSE)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-34d399?style=flat-square&labelColor=1e293b)](LICENSE)
 
 [下载安装包](https://github.com/KaiyuanGONG/OverlayTrans/releases/latest) ·
 [实景效果](#实景效果) ·
@@ -195,6 +195,8 @@ npm run tauri dev                  # 本地开发运行；打正式安装包请�
 
 ## 许可与致谢
 
-- **源代码**：基于 [MIT 许可证](LICENSE) 开源。
-- **品牌与图形**：OverlayTrans 名称、变色龙图标及安装器视觉素材不在 MIT 授权范围内，使用规范见[商标与品牌政策](TRADEMARKS.md)。第三方依赖完整许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)。
+- **源代码**：以 [MITNC-1.0](LICENSE) 公开源码。
+- **品牌与图形**：OverlayTrans 名称、变色龙图标及安装器视觉素材不在 MITNC-1.0 授权范围内，使用规范见[商标与品牌政策](TRADEMARKS.md)。第三方依赖完整许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)。
 - **致谢**：[Tauri](https://tauri.app/) · [llama.cpp](https://github.com/ggml-org/llama.cpp) · [Qwen](https://github.com/QwenLM) · [ModelScope](https://modelscope.cn/) / [Hugging Face](https://huggingface.co/) · [React](https://react.dev/) · [TailwindCSS](https://tailwindcss.com/) · [Zustand](https://github.com/pmndrs/zustand)
+
+此前按 MIT 发布的版本仍按其发布时的条款使用。

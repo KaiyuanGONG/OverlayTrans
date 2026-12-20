@@ -6,7 +6,7 @@
   "description": "Immersive AI screen translator for Visual Novels and videos",
   "repository": "https://github.com/KaiyuanGONG/OverlayTrans",
   "author": "Kaiyuan GONG",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",

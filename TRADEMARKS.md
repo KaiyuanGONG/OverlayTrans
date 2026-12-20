@@ -1,6 +1,6 @@
 # OverlayTrans Trademark and Brand Policy
 
-The OverlayTrans source code is licensed under the MIT License. The MIT License does not grant permission to use the OverlayTrans name, chameleon logo, application icons, installer artwork, or other identifying brand assets (collectively, the “OverlayTrans Marks”).
+The OverlayTrans source code is licensed under the MITNC-1.0 license. The MITNC-1.0 license does not grant permission to use the OverlayTrans name, chameleon logo, application icons, installer artwork, or other identifying brand assets (collectively, the “OverlayTrans Marks”).
 
 Brand assets are © 2026 Kaiyuan GONG. All rights reserved.
 
@@ -22,4 +22,4 @@ Without prior written permission, you may not:
 
 Forks and modified distributions must use a different product name and replace all OverlayTrans logos, icons, and installer branding.
 
-No trademark rights are granted under the MIT License or by distribution of the source repository.
+No trademark rights are granted under the MITNC-1.0 license or by distribution of the source repository.
